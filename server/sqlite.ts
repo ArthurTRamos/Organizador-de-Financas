@@ -1,3 +1,8 @@
+/**
+ * Propósito: Aplica migrations e lê ou grava dados no SQLite.
+ * Fluxo: No adaptador de persistência, converte operações da aplicação em consultas SQL.
+ */
+
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import type { Category, Expense, User } from '../shared/contracts.js';
@@ -12,6 +17,11 @@ interface ExpenseRow {
   category_name: string;
 }
 
+/**
+ * Converte uma linha do SQLite no contrato compartilhado de despesa.
+ * @param row Linha da consulta com a categoria associada.
+ * @returns Despesa com a categoria no formato usado pela aplicação e pela API.
+ */
 function toExpense(row: ExpenseRow): Expense {
   return {
     id: row.id,
@@ -26,6 +36,12 @@ const migrations = [
   { version: 1, file: new URL('./migrations/001-initial.sql', import.meta.url) },
 ];
 
+/**
+ * Executa uma operação síncrona dentro de uma transação de escrita.
+ * @param db Conexão SQLite sem uma transação ativa.
+ * @param action Operação cujas gravações são revertidas em caso de erro.
+ * @returns Resultado da operação após a confirmação da transação.
+ */
 function inTransaction<T>(db: DatabaseSync, action: () => T): T {
   db.exec('BEGIN IMMEDIATE');
   try {
@@ -38,6 +54,10 @@ function inTransaction<T>(db: DatabaseSync, action: () => T): T {
   }
 }
 
+/**
+ * Aplica as migrations pendentes e registra suas versões na mesma transação.
+ * @param db Conexão SQLite aberta.
+ */
 function migrate(db: DatabaseSync) {
   inTransaction(db, () => {
     db.exec('CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY) STRICT');
@@ -51,6 +71,11 @@ function migrate(db: DatabaseSync) {
   });
 }
 
+/**
+ * Abre o SQLite, habilita as restrições e prepara a persistência da aplicação.
+ * @param path Caminho do arquivo do banco ou :memory: para uma base temporária.
+ * @returns Adaptador de persistência com método para fechar a conexão.
+ */
 export function openSqlite(path: string): Persistence & { close(): void } {
   const db = new DatabaseSync(path);
   try {
@@ -138,6 +163,7 @@ export function openSqlite(path: string): Persistence & { close(): void } {
       const insertion = insertExpense.run(expense.id, userId, accountId, expense.category.id,
         expense.amountCents, expense.occurredOn, expense.description, requestId);
       if (insertion.changes) return expense;
+      // Em conflito de chave, o caso de uso compara os dados com a despesa original.
       const existing = selectExpenseByRequest.get(userId, requestId) as unknown as ExpenseRow | undefined;
       if (!existing) throw new Error('Lançamento repetido sem registro correspondente.');
       return toExpense(existing);

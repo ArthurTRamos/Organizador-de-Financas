@@ -1,3 +1,8 @@
+/**
+ * Propósito: Restaura a sessão e controla o acesso às rotas React.
+ * Fluxo: Na navegação, consulta a sessão da API e direciona o usuário às telas públicas ou ao painel.
+ */
+
 import { useCallback, useEffect, useState } from 'react';
 import { Link, Navigate, Route, Routes, useNavigate } from 'react-router';
 import type { User } from '../../shared/contracts.js';
@@ -5,6 +10,10 @@ import { AuthScreen, Brand } from './AuthScreen.js';
 import { DashboardScreen } from './DashboardScreen.js';
 import { isUnauthorized, messageFor, request } from './api.js';
 
+/**
+ * Restaura a sessão antes de resolver as rotas públicas e protegidas.
+ * @returns Rotas da aplicação ou estado de carregamento e recuperação.
+ */
 export function App() {
   const [user, setUser] = useState<User | null>();
   const [loadError, setLoadError] = useState('');

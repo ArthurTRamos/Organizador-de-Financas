@@ -1,3 +1,8 @@
+/**
+ * Propósito: Apresenta e valida os formulários de cadastro e login.
+ * Fluxo: Na interface de acesso, envia credenciais à API e entrega o usuário autenticado à aplicação React.
+ */
+
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useLocation, useNavigate } from 'react-router';
@@ -5,6 +10,10 @@ import type { User } from '../../shared/contracts.js';
 import { MIN_PASSWORD } from '../../shared/contracts.js';
 import { messageFor, request } from './api.js';
 
+/**
+ * Reúne o monograma e o nome da Clara para reaproveitamento entre telas.
+ * @returns Marca textual com o monograma oculto das tecnologias assistivas.
+ */
 export function Brand() {
   return (
     <span className="brand">
@@ -14,6 +23,11 @@ export function Brand() {
   );
 }
 
+/**
+ * Apresenta o formulário correspondente ao modo de acesso.
+ * @param props Modo de cadastro ou login e callback acionado com o usuário autenticado.
+ * @returns Tela de acesso com formulário e mensagens de validação.
+ */
 export function AuthScreen({ mode, onLogin }: { mode: 'register' | 'login'; onLogin: (user: User) => void }) {
   const registering = mode === 'register';
   const navigate = useNavigate();
@@ -23,6 +37,10 @@ export function AuthScreen({ mode, onLogin }: { mode: 'register' | 'login'; onLo
   const [error, setError] = useState('');
   const [confirmationError, setConfirmationError] = useState(false);
 
+  /**
+   * Valida o formulário e envia os dados à rota de cadastro ou login.
+   * @param event Envio do formulário de acesso ativo.
+   */
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending) return;

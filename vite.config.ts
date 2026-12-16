@@ -1,3 +1,8 @@
+/**
+ * Propósito: Configura a compilação do React e o proxy local da API.
+ * Fluxo: Na execução do frontend, o Vite serve o código e encaminha chamadas de API ao Express em desenvolvimento.
+ */
+
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 

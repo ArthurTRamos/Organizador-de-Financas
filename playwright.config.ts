@@ -1,3 +1,8 @@
+/**
+ * Propósito: Configura os projetos, o servidor e o ambiente das suítes Playwright.
+ * Fluxo: Na verificação, seleciona os cenários de API e fornece a aplicação compilada aos cenários de navegador.
+ */
+
 import { defineConfig, devices } from '@playwright/test';
 import { randomBytes } from 'node:crypto';
 
@@ -9,8 +14,9 @@ export default defineConfig({
   testMatch: '**/*.spec.ts',
   use: { baseURL, trace: 'retain-on-failure' },
   projects: [
-    { name: 'desktop', use: { ...devices['Desktop Chrome'] } },
-    { name: 'celular', use: { ...devices['Pixel 7'], defaultBrowserType: 'chromium' } },
+    { name: 'api', testMatch: '**/*.api.spec.ts' },
+    { name: 'desktop', testIgnore: '**/*.api.spec.ts', use: { ...devices['Desktop Chrome'] } },
+    { name: 'celular', testIgnore: '**/*.api.spec.ts', use: { ...devices['Pixel 7'], defaultBrowserType: 'chromium' } },
   ],
   webServer: {
     command: 'node --import tsx server/main.ts',

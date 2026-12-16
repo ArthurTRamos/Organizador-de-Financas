@@ -1,3 +1,8 @@
+/**
+ * Propósito: Define a identidade visual e os layouts responsivos da Clara.
+ * Fluxo: Na apresentação, aplica estilos às telas de acesso, ao painel e ao formulário de despesas.
+ */
+
 :root {
   font-family: 'DM Sans', sans-serif;
   color: #172d26;

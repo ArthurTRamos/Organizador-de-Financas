@@ -1,3 +1,6 @@
+-- Propósito: Cria o esquema inicial e insere o catálogo fixo de categorias.
+-- Fluxo: O adaptador SQLite aplica esta migration ao inicializar a persistência.
+
 CREATE TABLE users (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,

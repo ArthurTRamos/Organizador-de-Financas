@@ -1,3 +1,8 @@
+/**
+ * Propósito: Carrega fontes e estilos e monta a aplicação React.
+ * Fluxo: Na entrada do frontend, conecta o contêiner HTML às rotas da aplicação.
+ */
+
 import '@fontsource/dm-sans/latin-400.css';
 import '@fontsource/dm-sans/latin-500.css';
 import '@fontsource/dm-sans/latin-700.css';

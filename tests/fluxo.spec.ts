@@ -1,3 +1,8 @@
+/**
+ * Propósito: Verifica o fluxo de cadastro, login, despesa e consulta mensal no navegador.
+ * Fluxo: Na integração, usa Playwright para exercitar a interface, a API e a persistência.
+ */
+
 import { expect, test } from '@playwright/test';
 
 test('cria conta, entra, lança despesa de outro mês e confere painel', async ({ page }, testInfo) => {
@@ -37,6 +42,7 @@ test('cria conta, entra, lança despesa de outro mês e confere painel', async (
   await dialog.getByLabel('Categoria').selectOption('alimentacao');
   await dialog.getByLabel('Descrição (opcional)').fill('Supermercado');
   if (testInfo.project.name === 'desktop') {
+    // O servidor grava a despesa antes de o teste simular a perda da resposta.
     await page.route('**/api/transactions', async (route) => {
       const response = await route.fetch();
       expect(response.status()).toBe(201);

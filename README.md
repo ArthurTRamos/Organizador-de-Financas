@@ -18,8 +18,8 @@ Para executar o build local na mesma origem, use `npm run build` e `npm start`, 
 
 ## Verificar
 
-- `npm test` valida autenticação, isolamento entre usuários, persistência, valores e limites do mês.
-- Após `npm run build` e `npx playwright install chromium`, `npm run test:e2e` exercita o fluxo completo em desktop e numa viewport móvel.
+- `npm test` executa os testes unitários dos casos de uso, da formatação de valores e do calendário.
+- Após `npm run build` e `npx playwright install chromium`, `npm run test:e2e` executa os testes de integração da API e o fluxo completo em desktop e numa viewport móvel.
 
 ## Estrutura
 

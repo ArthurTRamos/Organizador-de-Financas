@@ -1,3 +1,8 @@
+/**
+ * Propósito: Valida e envia o formulário de lançamento de despesa.
+ * Fluxo: No painel, busca categorias na API e devolve a despesa registrada à tela de resumo.
+ */
+
 import { useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { Category, Expense, NewExpense } from '../../shared/contracts.js';
@@ -5,6 +10,11 @@ import { dateInSaoPaulo, MAX_DESCRIPTION } from '../../shared/contracts.js';
 import { isUnauthorized, messageFor, request } from './api.js';
 import { readMoney } from './format.js';
 
+/**
+ * Carrega as categorias e controla o envio de uma nova despesa.
+ * @param props Callbacks de fechamento, confirmação da despesa e fim da sessão.
+ * @returns Diálogo acessível com formulário e feedback de envio.
+ */
 export function ExpenseDialog({ onClose, onSaved, onSessionEnd }: {
   onClose: () => void;
   onSaved: (expense: Expense) => void;
@@ -39,6 +49,10 @@ export function ExpenseDialog({ onClose, onSaved, onSessionEnd }: {
     return () => controller.abort();
   }, [retry, onSessionEnd]);
 
+  /**
+   * Converte os dados do formulário e envia a despesa à API.
+   * @param event Envio do formulário de lançamento.
+   */
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (pending || !categories) return;
@@ -60,6 +74,7 @@ export function ExpenseDialog({ onClose, onSaved, onSessionEnd }: {
       description: String(values.get('description') ?? '').trim(),
     };
     const data = JSON.stringify(body);
+    // Um reenvio dos mesmos dados reaproveita a chave mesmo após a perda da resposta.
     if (lastSubmission.current?.data !== data) {
       const random = crypto.getRandomValues(new Uint8Array(16));
       const id = Array.from(random, (byte) => byte.toString(16).padStart(2, '0')).join('');

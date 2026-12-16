@@ -1,3 +1,8 @@
+/**
+ * Propósito: Inicia e encerra juntos os processos de desenvolvimento da Clara.
+ * Fluxo: Na execução local, passa a configuração ao servidor Express e ao Vite.
+ */
+
 import { spawn } from 'node:child_process';
 import { existsSync } from 'node:fs';
 import { loadEnvFile } from 'node:process';
@@ -18,6 +23,10 @@ const children = ['dev:api', 'dev:web'].map((command) =>
 );
 
 let stopped = false;
+/**
+ * Encerra os processos de desenvolvimento e propaga o status da saída.
+ * @param {number} code Código retornado pelo orquestrador ao terminal.
+ */
 function stop(code) {
   if (stopped) return;
   stopped = true;

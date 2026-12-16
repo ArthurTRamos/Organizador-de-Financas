@@ -31,6 +31,10 @@ Os [contratos compartilhados](../../shared/contracts.ts) descrevem os dados troc
 - **Registro de despesas.** A API determina o usuário pela sessão e resolve sua conta padrão. O catálogo é fixo e global. Apenas categorias de despesa aparecem no formulário. O banco protege o vínculo entre conta, usuário e categoria com chaves estrangeiras. A chave de reenvio é única por usuário, o que evita duplicar uma despesa quando a resposta original se perde.
 - **Resumo mensal.** A persistência recupera as despesas do usuário no mês de `occurred_on`. O caso de uso calcula o total e os subtotais por categoria e por faixa de dias. Valores individuais usam centavos inteiros e os totais são enviados como strings para preservar a precisão. O mês inicial segue `America/Sao_Paulo`.
 
+## Verificação
+
+Os [testes unitários](../../tests/application.test.ts) exercitam os casos de uso com portas de teste e relógio fixo. A [integração da API](../../tests/clara.api.spec.ts) usa a fixture `request` do Playwright com Express e um SQLite temporário para verificar o contrato HTTP, a sessão, a persistência e o isolamento entre usuários. O [fluxo no navegador](../../tests/fluxo.spec.ts) usa a aplicação compilada para verificar cadastro, login, lançamento e resumo mensal em desktop e celular.
+
 ## Evolução e manutenção
 
 PostgreSQL e categorias personalizadas constam do planejamento. A troca do banco envolve um novo adaptador, a migração de esquema e dados e a verificação dos mesmos contratos e regras de isolamento.

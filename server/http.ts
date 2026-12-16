@@ -1,3 +1,8 @@
+/**
+ * Propósito: Expõe as rotas da Clara e traduz erros em respostas HTTP.
+ * Fluxo: No adaptador HTTP, valida requisições do frontend e invoca os casos de uso.
+ */
+
 import express from 'express';
 import type { CookieOptions, ErrorRequestHandler, Request, RequestHandler } from 'express';
 import { rateLimit } from 'express-rate-limit';
@@ -16,6 +21,7 @@ const loginBody = z.strictObject({
   email,
   password: z.string().min(1).max(128),
 });
+// A conversão de volta para ISO identifica datas que o JavaScript ajusta para outro dia.
 const date = z.string().regex(/^(?!0000)\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/).refine((value) => {
   const parsed = new Date(`${value}T00:00:00Z`);
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
@@ -39,12 +45,24 @@ const responses: Record<FailureCode, [number, string]> = {
 };
 const invalidInput = 'Confira os dados informados.';
 
+/**
+ * Localiza o cookie de sessão entre os cookies recebidos.
+ * @param request Requisição Express.
+ * @param name Nome exato do cookie configurado pelo servidor.
+ * @returns Valor do cookie ou string vazia se ele estiver ausente.
+ */
 function sessionCookie(request: Request, name: string) {
   const prefix = `${name}=`;
   const cookies = request.headers.cookie?.split(';') ?? [];
   return cookies.map((part) => part.trim()).find((part) => part.startsWith(prefix))?.slice(prefix.length) ?? '';
 }
 
+/**
+ * Configura as rotas da API e, quando disponível, serve a interface compilada.
+ * @param application Casos de uso acionados pelas rotas.
+ * @param options Origem permitida pelo servidor e diretório opcional do frontend compilado.
+ * @returns Aplicação Express configurada para receber requisições.
+ */
 export function createHttpApp(
   application: Application,
   { appOrigin, webDirectory }: { appOrigin: string; webDirectory?: string },

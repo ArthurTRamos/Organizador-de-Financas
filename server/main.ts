@@ -1,3 +1,8 @@
+/**
+ * Propósito: Monta e inicia o servidor com os adaptadores configurados para o ambiente.
+ * Fluxo: Na composição, conecta Express, casos de uso, SQLite e os adaptadores de autenticação.
+ */
+
 import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { loadEnvFile } from 'node:process';
