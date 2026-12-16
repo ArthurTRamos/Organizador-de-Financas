@@ -1,0 +1,70 @@
+import { useCallback, useEffect, useState } from 'react';
+import { Link, Navigate, Route, Routes, useNavigate } from 'react-router';
+import type { User } from '../../shared/contracts.js';
+import { AuthScreen, Brand } from './AuthScreen.js';
+import { DashboardScreen } from './DashboardScreen.js';
+import { isUnauthorized, messageFor, request } from './api.js';
+
+export function App() {
+  const [user, setUser] = useState<User | null>();
+  const [loadError, setLoadError] = useState('');
+  const [retry, setRetry] = useState(0);
+  const navigate = useNavigate();
+
+  useEffect(() => {
+    const controller = new AbortController();
+    request<User>('/auth/me', { signal: controller.signal })
+      .then(setUser)
+      .catch((error: unknown) => {
+        if (controller.signal.aborted) return;
+        if (isUnauthorized(error)) setUser(null);
+        else setLoadError(messageFor(error));
+      });
+    return () => controller.abort();
+  }, [retry]);
+
+  const endSession = useCallback(() => {
+    setUser(null);
+    navigate('/entrar', { replace: true });
+  }, [navigate]);
+
+  if (user === undefined) {
+    return (
+      <main className="initial-screen">
+        <Brand />
+        {loadError ? (
+          <>
+            <p role="alert">{loadError}</p>
+            <button type="button" className="button primary" onClick={() => {
+              setLoadError('');
+              setRetry((value) => value + 1);
+            }}>Tentar novamente</button>
+          </>
+        ) : <p role="status">Carregando…</p>}
+      </main>
+    );
+  }
+
+  const destination = user ? '/visao-geral' : '/entrar';
+  return (
+    <Routes>
+      <Route path="/" element={<Navigate to={destination} replace />} />
+      <Route path="/cadastro" element={user ? <Navigate to={destination} replace /> : (
+        <AuthScreen key="register" mode="register" onLogin={setUser} />
+      )} />
+      <Route path="/entrar" element={user ? <Navigate to={destination} replace /> : (
+        <AuthScreen key="login" mode="login" onLogin={setUser} />
+      )} />
+      <Route path="/visao-geral" element={user ? (
+        <DashboardScreen user={user} onSessionEnd={endSession} />
+      ) : <Navigate to="/entrar" replace />} />
+      <Route path="*" element={(
+        <main className="initial-screen">
+          <Brand />
+          <h1>Página não encontrada</h1>
+          <Link to={destination}>Voltar à Clara</Link>
+        </main>
+      )} />
+    </Routes>
+  );
+}

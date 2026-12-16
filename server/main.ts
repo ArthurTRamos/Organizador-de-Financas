@@ -1,0 +1,30 @@
+import { existsSync, mkdirSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { loadEnvFile } from 'node:process';
+import { createApplication } from './application.js';
+import { createHttpApp } from './http.js';
+import { createAccessTokens, createPasswords } from './security.js';
+import { openSqlite } from './sqlite.js';
+
+if (existsSync('.env')) loadEnvFile();
+
+const port = Number(process.env.PORT ?? 3000);
+const appOrigin = new URL(process.env.APP_ORIGIN || `http://localhost:${port}`).origin;
+const webDirectory = process.env.SERVE_WEB === 'false' ? undefined : resolve('web/dist');
+if (webDirectory && !existsSync(resolve(webDirectory, 'index.html'))) {
+  throw new Error('Execute npm run build antes de iniciar a aplicação compilada.');
+}
+
+const tokens = createAccessTokens(Buffer.from(process.env.JWT_SECRET ?? '', 'base64url'));
+const passwords = await createPasswords();
+const databasePath = process.env.DATABASE_PATH || 'data/clara.sqlite';
+if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true });
+const db = openSqlite(databasePath);
+const app = createHttpApp(createApplication(db, passwords, tokens), { appOrigin, webDirectory });
+
+const server = app.listen(port, process.env.HOST ?? '127.0.0.1', () => {
+  console.log(`Clara pronta em ${appOrigin}`);
+});
+for (const signal of ['SIGINT', 'SIGTERM'] as const) {
+  process.once(signal, () => server.close(() => db.close()));
+}
