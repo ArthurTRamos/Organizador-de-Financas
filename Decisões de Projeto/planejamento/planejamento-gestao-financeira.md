@@ -4,7 +4,7 @@
 
 Aplicação web responsiva para pessoas físicas registrarem receitas, despesas e investimentos e acompanharem um resumo por dia, semana, mês e ano. Cada usuário tem acesso aos próprios dados. A sincronização automática via Open Finance e o assistente financeiro são evoluções planejadas.
 
-O primeiro fluxo completo será **criar uma conta de usuário, entrar, cadastrar uma despesa em uma conta financeira, atribuir uma categoria e conferir o total no resumo mensal**. Depois entram receitas, os demais períodos e investimentos.
+O primeiro fluxo entregue permite **criar uma conta de usuário, entrar, cadastrar uma despesa e conferir o total do mês**. A segunda etapa acrescenta entradas manuais, filtro por categoria e navegação por período. Investimentos fazem parte da evolução planejada.
 
 ## Stack e arquitetura
 
@@ -87,7 +87,7 @@ As FKs protegem os vínculos. A API deve usar a identidade autenticada para rest
 
 No mês de exemplo, considerando salário, supermercado e aporte, o painel mostra **R$ 2.500 em receitas, R$ 120 em despesas e R$ 200 em aportes**. Se a compra já tiver sido liquidada e os três fluxos passarem pela mesma conta no mês, a variação do caixa dessa conta é de **R$ 2.180**.
 
-Os resumos diário, semanal, mensal e anual são calculados sobre os movimentos usando `occurred_on`. O início da semana ainda precisa ser definido. A regra para atribuir compras de cartão a um período deve ser explicitada quando o suporte a faturas for introduzido.
+Os resumos diário, semanal, mensal e anual são calculados sobre os movimentos usando `occurred_on`. A semana vai de segunda a domingo. O filtro por categoria vale para a lista e os gráficos, e os cartões mostram os totais completos de entradas e despesas. A regra para atribuir compras de cartão a um período deve ser explicitada quando o suporte a faturas for introduzido.
 
 ## Investimentos
 
@@ -98,7 +98,7 @@ Para acompanhar patrimônio e rendimento, adicionar `investment_valuations` para
 ## Ordem de implementação
 
 1. **Lançamento manual.** Validar o fechamento de exemplo no papel. Criar o esquema inicial e entregar cadastro, login, registro de despesa e resumo mensal.
-2. **Receitas e períodos.** Registrar entradas, filtrar por categoria e disponibilizar resumos diário, semanal, mensal e anual.
+2. **Receitas e períodos.** Entregue com registro manual de Salário, Pix recebido de terceiros, Aposentadoria, Férias e Outros. O painel mostra um período por vez e filtra a lista e os gráficos por uma categoria.
 3. **Investimentos.** Cadastrar aplicações, registrar aportes e resgates e incluir posições por data para exibir evolução patrimonial.
 4. **Importação.** Usar CSV como opção intermediária. Testar Open Finance em sandbox e confirmar cobertura, condições de acesso, escopo dos identificadores e comportamento em reconexões antes da sincronização real. Gravar identificadores externos com unicidade no escopo documentado. Tratar a conciliação com lançamentos manuais como uma regra própria.
 5. **Assistente financeiro.** Começar com ferramentas de leitura, como comparar despesas por categoria ou resumir aportes e rendimentos. A API calcula os valores e aplica a autorização. A LLM explica os resultados e a interface permite conferir os lançamentos. Avaliar modelo local e API de LLM com dados fictícios. Considerar MCP quando houver interesse em expor as mesmas consultas a outros clientes de IA.

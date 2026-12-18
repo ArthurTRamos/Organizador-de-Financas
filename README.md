@@ -1,6 +1,6 @@
 # Clara — Gestão financeira
 
-MVP web para registrar despesas e consultar o total mensal. O cadastro cria uma **Conta principal** automaticamente. O painel mostra os lançamentos e os gráficos de despesas por faixa de dias e por categoria.
+Aplicação web para registrar entradas e despesas na **Conta principal**, criada no cadastro. O painel permite consultar dia, semana, mês e ano. O filtro por categoria afeta a lista e os gráficos e os cartões exibem os totais do período inteiro.
 
 ## Rodar localmente
 
@@ -25,4 +25,4 @@ Para executar o build local na mesma origem, use `npm run build` e `npm start`, 
 
 O frontend usa React, Vite e D3.js. Em `server/`, os casos de uso declaram as interfaces consumidas pelos adaptadores HTTP, SQLite e de autenticação. Os valores são armazenados em centavos. A API recebe valores individuais como inteiros e fornece os agregados em centavos como strings decimais, preservando a precisão das somas.
 
-O planejamento registra a visão mais ampla do projeto. Este MVP usa SQLite local, categorias fixas e lançamentos manuais de despesa. [Arquitetura atual](Decisões%20de%20Projeto/arquitetura/arquitetura-atual.md) · [Planejamento](Decisões%20de%20Projeto/planejamento/planejamento-gestao-financeira.md) · [Design no Figma](https://www.figma.com/design/fJXjJayOqco0tucWoqVQ3j/Clara)
+O planejamento registra a visão mais ampla do projeto. A Clara usa SQLite local, categorias fixas e lançamentos manuais. [Arquitetura atual](Decisões%20de%20Projeto/arquitetura/arquitetura-atual.md) · [Planejamento](Decisões%20de%20Projeto/planejamento/planejamento-gestao-financeira.md) · [Design no Figma](https://www.figma.com/design/fJXjJayOqco0tucWoqVQ3j/Clara)

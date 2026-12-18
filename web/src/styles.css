@@ -1,6 +1,6 @@
 /**
  * Propósito: Define a identidade visual e os layouts responsivos da Clara.
- * Fluxo: Na apresentação, aplica estilos às telas de acesso, ao painel e ao formulário de despesas.
+ * Fluxo: Na apresentação, aplica estilos às telas de acesso, ao painel e ao formulário de lançamentos.
  */
 
 :root {
@@ -120,61 +120,85 @@ button:disabled { opacity: .58; cursor: default; }
 .dashboard { width: min(100%, 82rem); margin-inline: auto; padding: 2rem var(--edge) 3rem; display: grid; gap: 1.2rem; }
 .dashboard-header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
 .dashboard-header h1 { font-size: clamp(2.7rem, 5vw, 3.4rem); }
-.period-row { display: flex; justify-content: flex-end; }
-.month-selector {
+.period-row { display: flex; flex-wrap: wrap; align-items: end; gap: .75rem 1rem; }
+.period-options { display: flex; flex-wrap: wrap; gap: .35rem; }
+.period-options button {
+  min-height: 2.75rem; padding: .45rem .85rem; border: 1px solid var(--border);
+  border-radius: 2rem; background: var(--paper); color: var(--forest); font-weight: 700;
+}
+.period-options button[aria-pressed=true] { background: var(--forest); border-color: var(--forest); color: var(--paper); }
+.category-filter { margin-left: auto; min-width: min(100%, 13rem); }
+.period-navigation {
   display: inline-flex; align-items: center; justify-content: space-between;
   border-radius: 2rem; background: var(--sage); color: var(--forest);
 }
-.month-selector button {
+.period-navigation button {
   display: grid; place-items: center; height: 2.75rem; width: 2.75rem; border: 0; border-radius: 50%;
   color: inherit; background: transparent; font-size: 1.6rem; line-height: 1;
 }
-.month-selector button:hover:not(:disabled) { background: #dce8d6; }
-.month-label { min-width: 8.25rem; padding-inline: .35rem; text-align: center; font-size: .88rem; font-weight: 700; }
-.month-label::first-letter { text-transform: uppercase; }
+.period-navigation button:hover:not(:disabled) { background: #dce8d6; }
+.period-label { min-width: 8.25rem; padding-inline: .35rem; text-align: center; font-size: .88rem; font-weight: 700; }
+.period-label::first-letter { text-transform: uppercase; }
 .dashboard-data { display: grid; gap: 1.2rem; min-width: 0; }
 .total-card {
   background: var(--forest); color: var(--paper); border-radius: 1rem;
   padding: 1.15rem 1.4rem; display: grid; gap: .35rem; justify-items: start;
 }
-.total-card h2 { color: #d4e2d1; font-size: .9rem; font-weight: 500; }
+.period-totals { display: grid; gap: .65rem; }
+.period-totals > h2 { font-size: .92rem; color: var(--muted); }
+.total-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem; }
+.total-card h3 { margin: 0; color: #d4e2d1; font-size: .9rem; font-weight: 500; }
+.expense-total { color: var(--forest); background: var(--paper); border: 1px solid var(--border); }
+.expense-total h3 { color: var(--muted); }
+.expense-total .total-value { color: var(--forest); }
 .total-value { font: 400 clamp(2.4rem, 5vw, 3.5rem)/1.1 var(--heading); color: var(--lime); max-width: 100%; overflow-wrap: anywhere; }
 .panel { background: var(--paper); border: 1px solid var(--border); border-radius: 1rem; padding: 1.25rem 1.4rem; min-width: 0; }
 .panel > .muted { font-size: .9rem; margin-top: .35rem; }
 .chart-layout { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 1rem; }
 .days-chart { width: 100%; display: block; margin-top: .95rem; max-height: 12.5rem; }
 .chart-grid { stroke: var(--border); stroke-width: 1; vector-effect: non-scaling-stroke; }
-.day-bar { fill: #a04431; }
-.day-labels { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); text-align: center; gap: .35rem; }
-.day-labels li { min-width: 0; display: grid; gap: .3rem; font-size: .78rem; }
-.day-labels span { color: var(--muted); }
-.day-labels strong { overflow-wrap: anywhere; }
+.movement-bar.income { fill: var(--green); }
+.movement-bar.expense { fill: var(--error); }
+.bucket-label { fill: var(--muted); font-size: 11px; }
+.chart-legend { display: flex; flex-wrap: wrap; gap: .75rem; margin-top: .5rem; font-size: .85rem; }
+.chart-legend li { display: inline-flex; align-items: center; gap: .35rem; }
+.chart-legend li > span { width: .65rem; height: .65rem; border-radius: .15rem; }
+.chart-legend .income { background: var(--green); }
+.chart-legend .expense { background: var(--error); }
+.chart-values { margin-top: .5rem; width: 100%; border-collapse: collapse; table-layout: fixed; font-size: .82rem; }
+.chart-values th, .chart-values td {
+  padding: .4rem .25rem; text-align: right; border-bottom: 1px solid var(--border); overflow-wrap: anywhere;
+}
+.chart-values td:first-child, .chart-values th:first-child { text-align: left; width: 22%; }
 .category-bars { margin-top: 1rem; display: grid; gap: .8rem; }
 .category-bar-label { display: flex; flex-wrap: wrap; justify-content: space-between; gap: .25rem .8rem; font-size: .85rem; }
 .category-bar-label strong { overflow-wrap: anywhere; }
 .category-track { height: .35rem; border-radius: 2rem; overflow: hidden; background: var(--sage); margin-top: .25rem; }
 .category-fill { height: 100%; border-radius: inherit; background: var(--green); }
-.expense-list { margin-top: .55rem; }
-.expense-list li {
+.category-fill.expense { background: var(--error); }
+.transaction-list { margin-top: .55rem; }
+.transaction-list li {
   display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1.15fr) minmax(0, .8fr) minmax(0, 1fr);
   gap: .4rem .9rem; align-items: baseline; padding-block: .8rem; font-size: .88rem;
 }
-.expense-list li + li { border-top: 1px solid var(--border); }
-.expense-list li:last-child { padding-bottom: .1rem; }
-.expense-name, .expense-value { overflow-wrap: anywhere; }
-.expense-value { color: var(--error); text-align: right; font-weight: 700; }
+.transaction-list li + li { border-top: 1px solid var(--border); }
+.transaction-list li:last-child { padding-bottom: .1rem; }
+.transaction-name, .transaction-value { overflow-wrap: anywhere; }
+.transaction-value { text-align: right; font-weight: 700; }
+.transaction-value.expense { color: var(--error); }
+.transaction-value.income { color: var(--green); }
 
-.expense-dialog {
+.transaction-dialog {
   width: min(calc(100% - 2rem), 35rem); max-height: calc(100% - 2rem);
   border: 1px solid var(--border); border-radius: 1.3rem; padding: clamp(1.25rem, 4vw, 1.85rem);
   color: inherit; background: var(--paper); box-shadow: 0 1.5rem 5rem #102e2630;
 }
-.expense-dialog::backdrop { background: #102e2680; }
-html:has(.expense-dialog[open]) { overflow: hidden; }
+.transaction-dialog::backdrop { background: #102e2680; }
+html:has(.transaction-dialog[open]) { overflow: hidden; }
 .dialog-header { display: flex; justify-content: space-between; align-items: start; gap: .75rem; padding-bottom: 1rem; border-bottom: 1px solid var(--border); }
 .dialog-header h2 { font-size: clamp(2.25rem, 6vw, 3.15rem); }
 .dialog-header .muted { font-size: .92rem; }
-.expense-dialog form { padding-top: 1rem; }
+.transaction-dialog form { padding-top: 1rem; }
 .form-pair { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: .8rem; }
 .dialog-actions { display: flex; align-items: center; justify-content: flex-end; flex-wrap: wrap; gap: .65rem; border-top: 1px solid var(--border); padding-top: 1rem; }
 
@@ -192,14 +216,16 @@ html:has(.expense-dialog[open]) { overflow: hidden; }
   .dashboard { padding-top: 1.5rem; }
   .dashboard-header { align-items: stretch; flex-direction: column; }
   .dashboard-header .button { align-self: flex-start; }
-  .period-row { justify-content: flex-start; }
+  .category-filter { margin-left: 0; }
+  .total-card { padding: .9rem; }
+  .total-value { font-size: clamp(1.55rem, 6.5vw, 2.4rem); }
   .panel { padding: 1.05rem; }
-  .expense-list li { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
-  .expense-name { grid-area: 1 / 1; }
-  .expense-value { grid-area: 1 / 2; }
-  .expense-category { grid-area: 2 / 1; }
-  .expense-date { grid-area: 2 / 2; text-align: right; }
-  .expense-dialog { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; border-radius: 0; }
+  .transaction-list li { grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr); }
+  .transaction-name { grid-area: 1 / 1; }
+  .transaction-value { grid-area: 1 / 2; }
+  .transaction-category { grid-area: 2 / 1; }
+  .transaction-date { grid-area: 2 / 2; text-align: right; }
+  .transaction-dialog { width: 100%; height: 100%; max-width: none; max-height: none; margin: 0; border: 0; border-radius: 0; }
 }
 
 @media (max-width: 340px) {

@@ -16,9 +16,9 @@ flowchart LR
 
 | Componente | Responsabilidade |
 | --- | --- |
-| [Interface web](../../web/src/) | Telas responsivas de cadastro, login, lançamento e resumo mensal. D3.js calcula as escalas dos gráficos a partir do resumo da API. |
+| [Interface web](../../web/src/) | Telas responsivas de cadastro, login, lançamento e painel por período. D3.js calcula as escalas dos gráficos a partir do resumo da API. |
 | [Adaptador HTTP](../../server/http.ts) | Rotas Express, validação de dados e origem, leitura do cookie e tradução dos erros dos casos de uso em respostas HTTP. |
-| [Aplicação](../../server/application.ts) | Coordena cadastro, sessão, registro de despesas e resumo mensal. Define as portas `Persistence`, `Passwords` e `AccessTokens`. |
+| [Aplicação](../../server/application.ts) | Coordena cadastro, sessão, registro de entradas e despesas e resumo por período. Define as portas `Persistence`, `Passwords` e `AccessTokens`. |
 | [Persistência](../../server/sqlite.ts) | Implementa a porta de persistência com SQLite e aplica [migrations SQL](../../server/migrations/) na inicialização. |
 | [Segurança](../../server/security.ts) | Implementa hash Argon2id e emissão e verificação do JWT. |
 | [Composição](../../server/main.ts) | Conecta os adaptadores aos casos de uso. O Vite encaminha `/api` no desenvolvimento e o Express serve o frontend compilado na execução local do build. |
@@ -28,12 +28,17 @@ Os [contratos compartilhados](../../shared/contracts.ts) descrevem os dados troc
 ## Fluxos e regras em vigor
 
 - **Cadastro e sessão.** O cadastro cria o usuário e a Conta principal em uma transação de banco. O login emite um JWT de uma hora em cookie `HttpOnly`, com `SameSite=Lax` e `Secure` sob HTTPS. A API valida o token e consulta a sessão persistida. Sair revoga a sessão.
-- **Registro de despesas.** A API determina o usuário pela sessão e resolve sua conta padrão. O catálogo é fixo e global. Apenas categorias de despesa aparecem no formulário. O banco protege o vínculo entre conta, usuário e categoria com chaves estrangeiras. A chave de reenvio é única por usuário, o que evita duplicar uma despesa quando a resposta original se perde.
-- **Resumo mensal.** A persistência recupera as despesas do usuário no mês de `occurred_on`. O caso de uso calcula o total e os subtotais por categoria e por faixa de dias. Valores individuais usam centavos inteiros e os totais são enviados como strings para preservar a precisão. O mês inicial segue `America/Sao_Paulo`.
+- **Registro manual.** A API determina o usuário pela sessão e resolve sua conta padrão. O catálogo é fixo e global, com categorias próprias para cada tipo. A segunda migration adiciona Pix recebido, Aposentadoria, Férias e Outros de entrada ao Salário já existente. As chaves estrangeiras protegem os vínculos entre conta, usuário, categoria e tipo. O reenvio idêntico com a mesma chave devolve o lançamento original.
+- **Resumo por período.** A interface e a aplicação usam o [mesmo calendário](../../shared/periods.ts), com mês inicial em `America/Sao_Paulo` e semanas de segunda a domingo. O SQLite consulta os lançamentos do usuário entre os limites inclusivos de `occurred_on`. A aplicação calcula os totais de entradas e despesas do período inteiro e aplica o filtro de categoria apenas à lista e aos agrupamentos dos gráficos. As somas em centavos são transmitidas como strings.
+
+## Contratos de lançamentos e painel
+
+- `POST /api/transactions` aceita `movementType=income` ou `expense` no corpo JSON e usa `expense` se o campo estiver ausente. `GET /api/categories?movementType=all` fornece o catálogo com tipo. O parâmetro também aceita `income` ou `expense`. A consulta sem parâmetro retorna o catálogo de despesas original.
+- `GET /api/dashboard?period=week&date=2027-01-01` retorna o intervalo, os totais completos, os grupos de tempo e categoria e a lista de lançamentos. `period` aceita `day`, `week`, `month` ou `year`. `categoryId` restringe a lista e os gráficos. A chamada sem parâmetros novos e o parâmetro `month` preservam o resumo mensal de despesas anterior.
 
 ## Verificação
 
-Os [testes unitários](../../tests/application.test.ts) exercitam os casos de uso com portas de teste e relógio fixo. A [integração da API](../../tests/clara.api.spec.ts) usa a fixture `request` do Playwright com Express e um SQLite temporário para verificar o contrato HTTP, a sessão, a persistência e o isolamento entre usuários. O [fluxo no navegador](../../tests/fluxo.spec.ts) usa a aplicação compilada para verificar cadastro, login, lançamento e resumo mensal em desktop e celular.
+Os [testes unitários](../../tests/application.test.ts) exercitam os casos de uso com portas de teste e relógio fixo. A [integração da API](../../tests/clara.api.spec.ts) verifica sessão, persistência, migração, filtro e isolamento entre usuários com Playwright, Express e SQLite temporário. O [fluxo no navegador](../../tests/fluxo.spec.ts) usa a aplicação compilada para verificar acesso, lançamento, filtro e navegação entre períodos em desktop e celular.
 
 ## Evolução e manutenção
 

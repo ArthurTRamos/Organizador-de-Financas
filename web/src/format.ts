@@ -4,10 +4,13 @@
  */
 
 import { MAX_AMOUNT_CENTS } from '../../shared/contracts.js';
+import type { DateRange, Period } from '../../shared/contracts.js';
 
 const brl = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 const monthFormat = new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const dayFormat = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'short', timeZone: 'UTC' });
+const civilDateFormat = new Intl.DateTimeFormat('pt-BR', { timeZone: 'UTC', dateStyle: 'short' });
+const shortMonthFormat = new Intl.DateTimeFormat('pt-BR', { month: 'short', timeZone: 'UTC' });
 
 /**
  * Formata centavos em reais sem perder precisão em totais grandes.
@@ -44,7 +47,7 @@ export function readMoney(value: string): number | undefined {
  * @param month Mês em YYYY-MM.
  * @returns Nome do mês e ano em português.
  */
-export const formatMonth = (month: string) => monthFormat.format(new Date(`${month}-01T00:00:00Z`));
+const formatMonth = (month: string) => monthFormat.format(new Date(`${month}-01T00:00:00Z`));
 
 /**
  * Formata a data civil de um lançamento.
@@ -54,13 +57,39 @@ export const formatMonth = (month: string) => monthFormat.format(new Date(`${mon
 export const formatDay = (date: string) => dayFormat.format(new Date(`${date}T00:00:00Z`));
 
 /**
- * Desloca um período mensal pelo intervalo indicado.
- * @param month Mês de referência em YYYY-MM.
- * @param amount Quantidade inteira de meses, positiva para avançar e negativa para voltar.
- * @returns Mês de destino em YYYY-MM, considerando a virada de ano.
+ * Formata o intervalo que aparece no seletor de períodos.
+ * @param period Granularidade selecionada.
+ * @param bounds Limites inclusivos em YYYY-MM-DD.
+ * @returns Rótulo em português com o ano e os limites que identificam o período.
  */
-export function stepMonth(month: string, amount: number) {
-  const date = new Date(`${month}-01T00:00:00Z`);
-  date.setUTCMonth(date.getUTCMonth() + amount);
-  return date.toISOString().slice(0, 7);
+export function formatPeriod(period: Period, bounds: DateRange) {
+  const start = new Date(`${bounds.startDate}T00:00:00Z`);
+  switch (period) {
+    case 'day':
+      return civilDateFormat.format(start);
+    case 'week':
+      return `${civilDateFormat.format(start)} – ${civilDateFormat.format(new Date(`${bounds.endDate}T00:00:00Z`))}`;
+    case 'month':
+      return formatMonth(bounds.startDate.slice(0, 7));
+    case 'year':
+      return bounds.startDate.slice(0, 4);
+  }
+}
+
+/**
+ * Formata um rótulo compacto para cada grupo de barras e linha da tabela.
+ * @param period Granularidade selecionada.
+ * @param bucket Limites inclusivos do grupo.
+ * @returns Dia, faixa de dias ou mês do agrupamento.
+ */
+export function formatBucket(period: Period, bucket: DateRange) {
+  switch (period) {
+    case 'day':
+    case 'week':
+      return `${bucket.startDate.slice(8)}/${bucket.startDate.slice(5, 7)}`;
+    case 'month':
+      return `${Number(bucket.startDate.slice(8))}–${Number(bucket.endDate.slice(8))}`;
+    case 'year':
+      return shortMonthFormat.format(new Date(`${bucket.startDate}T00:00:00Z`)).replace('.', '');
+  }
 }

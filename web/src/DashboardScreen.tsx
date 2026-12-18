@@ -1,34 +1,43 @@
 /**
- * Propósito: Exibe o resumo mensal e coordena a navegação entre meses e o registro de despesas.
- * Fluxo: Na interface autenticada, consulta a API e distribui os dados entre total, gráficos e lista.
+ * Propósito: Exibe entradas e despesas e coordena a navegação, o filtro e os lançamentos.
+ * Fluxo: Na interface autenticada, consulta a API e distribui os dados entre totais, gráficos e lista.
  */
 
 import { useEffect, useRef, useState } from 'react';
 import { Link } from 'react-router';
-import { dateInSaoPaulo } from '../../shared/contracts.js';
-import type { Dashboard, Expense, User } from '../../shared/contracts.js';
+import { dateInSaoPaulo, PERIODS } from '../../shared/contracts.js';
+import type { Period, PeriodSummary, Transaction, TransactionCategory, User } from '../../shared/contracts.js';
+import { adjacentPeriod, periodBounds } from '../../shared/periods.js';
 import { isUnauthorized, messageFor, request } from './api.js';
 import { Brand } from './AuthScreen.js';
-import { ExpenseCharts } from './ExpenseCharts.js';
-import { ExpenseDialog } from './ExpenseDialog.js';
-import { formatDay, formatMoney, formatMonth, stepMonth } from './format.js';
+import { DashboardCharts } from './DashboardCharts.js';
+import { TransactionDialog } from './TransactionDialog.js';
+import { formatDay, formatMoney, formatPeriod } from './format.js';
+
+const periodLabels: Record<Period, string> = { day: 'Dia', week: 'Semana', month: 'Mês', year: 'Ano' };
+const categoryGroups = [
+  { kind: 'income', label: 'Entradas' },
+  { kind: 'expense', label: 'Despesas' },
+] as const;
 
 /**
- * Lista as despesas do mês com descrição ou nome da categoria como título.
- * @param props Despesas na ordem fornecida pelo resumo mensal.
+ * Lista os lançamentos do período e identifica o sentido de cada valor.
+ * @param props Lançamentos já filtrados e ordenados pela API.
  * @returns Lista com categoria, data e valor de cada lançamento.
  */
-function ExpenseList({ expenses }: { expenses: Expense[] }) {
+function TransactionList({ transactions }: { transactions: Transaction[] }) {
   return (
-    <section className="panel expense-list-panel" aria-labelledby="expense-list-title">
-      <h2 id="expense-list-title">Lançamentos do mês</h2>
-      <ul className="expense-list">
-        {expenses.map((expense) => (
-          <li key={expense.id}>
-            <strong className="expense-name">{expense.description || expense.category.name}</strong>
-            <span className="expense-category muted">{expense.category.name}</span>
-            <time className="expense-date muted" dateTime={expense.occurredOn}>{formatDay(expense.occurredOn)}</time>
-            <span className="expense-value"><span aria-hidden="true">−</span> {formatMoney(expense.amountCents)}</span>
+    <section className="panel" aria-labelledby="transaction-list-title">
+      <h2 id="transaction-list-title">Lançamentos do período</h2>
+      <ul className="transaction-list">
+        {transactions.map((entry) => (
+          <li key={entry.id}>
+            <strong className="transaction-name">{entry.description || entry.category.name}</strong>
+            <span className="transaction-category muted">{entry.category.name}</span>
+            <time className="transaction-date muted" dateTime={entry.occurredOn}>{formatDay(entry.occurredOn)}</time>
+            <span className={`transaction-value ${entry.movementType}`}>
+              {entry.movementType === 'income' ? '+' : '−'} {formatMoney(entry.amountCents)}
+            </span>
           </li>
         ))}
       </ul>
@@ -37,30 +46,51 @@ function ExpenseList({ expenses }: { expenses: Expense[] }) {
 }
 
 /**
- * Oferece navegação mensal dentro do intervalo de anos aceito pela API.
- * @param props Mês ativo em YYYY-MM e callback que recebe o novo período.
- * @returns Controle de mês com opções de avanço e retorno.
+ * Oferece troca de granularidade e navegação entre intervalos adjacentes.
+ * @param props Período, data de referência e callbacks de navegação.
+ * @returns Controles do período e rótulo de seu intervalo civil.
  */
-function MonthSelector({ month, onChange }: { month: string; onChange: (month: string) => void }) {
+function PeriodSelector({ period, date, onPeriodChange, onDateChange }: {
+  period: Period;
+  date: string;
+  onPeriodChange: (period: Period) => void;
+  onDateChange: (date: string) => void;
+}) {
+  const bounds = periodBounds(period, date);
+  const previous = adjacentPeriod(bounds, -1);
+  const next = adjacentPeriod(bounds, 1);
   return (
-    <div className="month-selector" role="group" aria-label="Mês do resumo">
-      <button type="button" aria-label="Mês anterior" disabled={month === '0001-01'}
-        onClick={() => onChange(stepMonth(month, -1))}><span aria-hidden="true">‹</span></button>
-      <span className="month-label" aria-live="polite">{formatMonth(month)}</span>
-      <button type="button" aria-label="Próximo mês" disabled={month === '9999-12'}
-        onClick={() => onChange(stepMonth(month, 1))}><span aria-hidden="true">›</span></button>
-    </div>
+    <>
+      <div className="period-options" role="group" aria-label="Agrupamento">
+        {PERIODS.map((option) => (
+          <button key={option} type="button" aria-pressed={option === period}
+            onClick={() => onPeriodChange(option)}>{periodLabels[option]}</button>
+        ))}
+      </div>
+      <div className="period-navigation" role="group" aria-label="Período do resumo">
+        <button type="button" aria-label="Período anterior" disabled={!previous}
+          onClick={() => previous && onDateChange(previous)}><span aria-hidden="true">‹</span></button>
+        <span className="period-label" aria-live="polite">{formatPeriod(period, bounds)}</span>
+        <button type="button" aria-label="Próximo período" disabled={!next}
+          onClick={() => next && onDateChange(next)}><span aria-hidden="true">›</span></button>
+      </div>
+    </>
   );
 }
 
 /**
- * Coordena a consulta do resumo mensal e a abertura do formulário de despesa.
+ * Coordena a consulta de lançamentos, o formulário e os estados do painel.
  * @param props Usuário autenticado e callback de encerramento de sessão.
- * @returns Painel com o resumo, o histórico e os controles do período.
+ * @returns Tela do painel por período com filtro de categoria.
  */
 export function DashboardScreen({ user, onSessionEnd }: { user: User; onSessionEnd: () => void }) {
-  const [month, setMonth] = useState(() => dateInSaoPaulo().slice(0, 7));
-  const [dashboard, setDashboard] = useState<Dashboard>();
+  const [date, setDate] = useState(dateInSaoPaulo);
+  const [period, setPeriod] = useState<Period>('month');
+  const [categoryId, setCategoryId] = useState('');
+  const [categories, setCategories] = useState<TransactionCategory[]>();
+  const [categoryError, setCategoryError] = useState('');
+  const [catalogRetry, setCatalogRetry] = useState(0);
+  const [dashboard, setDashboard] = useState<PeriodSummary>();
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [refresh, setRefresh] = useState(0);
@@ -71,56 +101,77 @@ export function DashboardScreen({ user, onSessionEnd }: { user: User; onSessionE
   const initials = user.name.split(/\s+/).slice(0, 2).map((part) => Array.from(part)[0]).join('').toLocaleUpperCase('pt-BR');
 
   useEffect(() => {
-    // Uma consulta anterior não deve substituir o resumo quando o mês muda.
     const controller = new AbortController();
-    request<Dashboard>(`/dashboard?month=${month}`, { signal: controller.signal })
+    request<TransactionCategory[]>('/categories?movementType=all', { signal: controller.signal })
+      .then((catalog) => {
+        if (!controller.signal.aborted) setCategories(catalog);
+      })
+      .catch((failure: unknown) => {
+        if (controller.signal.aborted) return;
+        if (isUnauthorized(failure)) onSessionEnd();
+        else setCategoryError(messageFor(failure));
+      });
+    return () => controller.abort();
+  }, [catalogRetry, onSessionEnd]);
+
+  useEffect(() => {
+    // Mudanças rápidas de período ou categoria não devem exibir respostas antigas.
+    const controller = new AbortController();
+    const query = new URLSearchParams({ period, date });
+    if (categoryId) query.set('categoryId', categoryId);
+    request<PeriodSummary>(`/dashboard?${query}`, { signal: controller.signal })
       .then((data) => {
         if (!controller.signal.aborted) setDashboard(data);
       })
-      .catch((error: unknown) => {
+      .catch((failure: unknown) => {
         if (controller.signal.aborted) return;
-        if (isUnauthorized(error)) onSessionEnd();
-        else setError(messageFor(error));
+        if (isUnauthorized(failure)) onSessionEnd();
+        else setError(messageFor(failure));
       });
     return () => controller.abort();
-  }, [month, refresh, onSessionEnd]);
+  }, [period, date, categoryId, refresh, onSessionEnd]);
 
-  /**
-   * Seleciona outro período e limpa a exibição até a próxima consulta.
-   * @param value Mês a exibir em YYYY-MM.
-   */
-  function changeMonth(value: string) {
+  /** Retira os dados do recorte anterior durante a próxima consulta. */
+  function clearSummary() {
     setSuccess('');
     setError('');
     setDashboard(undefined);
-    setMonth(value);
   }
 
-  /** Fecha o formulário e devolve o foco ao botão após a atualização da interface. */
+  /** Recarrega o catálogo usado pelo filtro e pelo formulário. */
+  function retryCategories() {
+    setCategoryError('');
+    setCatalogRetry((value) => value + 1);
+  }
+
+  /** Fecha o formulário e devolve o foco ao botão que o abriu. */
   function closeDialog() {
     setDialogOpen(false);
     requestAnimationFrame(() => launchButton.current?.focus());
   }
 
   /**
-   * Reconsulta o mês de ocorrência após o lançamento.
-   * @param expense Despesa persistida e devolvida pela API.
+   * Abre o período do lançamento confirmado e remove um filtro que o ocultaria.
+   * @param entry Lançamento persistido e devolvido pela API.
    */
-  function expenseSaved(expense: Expense) {
-    changeMonth(expense.occurredOn.slice(0, 7));
+  function transactionSaved(entry: Transaction) {
+    clearSummary();
+    setDate(entry.occurredOn);
+    if (categoryId && categoryId !== entry.category.id) setCategoryId('');
     setRefresh((value) => value + 1);
-    setSuccess('Despesa registrada.');
+    setSuccess(entry.movementType === 'income' ? 'Entrada registrada.' : 'Despesa registrada.');
     closeDialog();
   }
 
+  /** Revoga a sessão no servidor e devolve o controle às rotas públicas. */
   async function logout() {
     setLeaving(true);
     setLogoutError('');
     try {
       await request<void>('/auth/logout', { method: 'POST' });
       onSessionEnd();
-    } catch (error) {
-      setLogoutError(messageFor(error));
+    } catch (failure) {
+      setLogoutError(messageFor(failure));
     } finally {
       setLeaving(false);
     }
@@ -144,7 +195,7 @@ export function DashboardScreen({ user, onSessionEnd }: { user: User; onSessionE
         <header className="dashboard-header">
           <div>
             <h1>Visão geral</h1>
-            <p className="muted">Acompanhe suas despesas do mês.</p>
+            <p className="muted">Acompanhe suas entradas e despesas.</p>
           </div>
           <button ref={launchButton} type="button" className="button primary" onClick={() => setDialogOpen(true)}>
             Novo lançamento
@@ -152,8 +203,36 @@ export function DashboardScreen({ user, onSessionEnd }: { user: User; onSessionE
         </header>
         {logoutError && <p className="feedback error" role="alert">{logoutError}</p>}
         <div className="period-row">
-          <MonthSelector month={month} onChange={changeMonth} />
+          <PeriodSelector period={period} date={date} onPeriodChange={(nextPeriod) => {
+            if (nextPeriod === period) return;
+            clearSummary();
+            setPeriod(nextPeriod);
+          }} onDateChange={(nextDate) => {
+            clearSummary();
+            setDate(nextDate);
+          }} />
+          <label className="field category-filter">Filtrar por categoria
+            <select value={categoryId} disabled={!categories} onChange={(event) => {
+              clearSummary();
+              setCategoryId(event.target.value);
+            }}>
+              <option value="">Todas as categorias</option>
+              {categoryGroups.map(({ kind, label }) => (
+                <optgroup key={kind} label={label}>
+                  {categories?.filter((category) => category.kind === kind).map((category) => (
+                    <option key={category.id} value={category.id}>{category.name}</option>
+                  ))}
+                </optgroup>
+              ))}
+            </select>
+          </label>
         </div>
+        {categoryError && !dialogOpen && (
+          <div className="feedback error" role="alert">
+            <p>Não foi possível carregar as categorias.</p>
+            <button type="button" className="text-button" onClick={retryCategories}>Recarregar categorias</button>
+          </div>
+        )}
         {success && <p role="status" className="feedback success">{success}</p>}
         {error && (
           <div className="panel" role="alert">
@@ -167,26 +246,35 @@ export function DashboardScreen({ user, onSessionEnd }: { user: User; onSessionE
         {!dashboard && !error && <p role="status" className="muted">Carregando resumo…</p>}
         {dashboard && (
           <div className="dashboard-data">
-            <section className="total-card" aria-labelledby="total-heading">
-              <h2 id="total-heading">Despesas do mês</h2>
-              <strong className="total-value">{formatMoney(dashboard.totalCents)}</strong>
+            <section className="period-totals" aria-labelledby="totals-heading">
+              <h2 id="totals-heading">Totais do período inteiro</h2>
+              <div className="total-grid">
+                <section className="total-card" aria-labelledby="income-heading">
+                  <h3 id="income-heading">Entradas</h3>
+                  <strong className="total-value">{formatMoney(dashboard.totals.incomeCents)}</strong>
+                </section>
+                <section className="total-card expense-total" aria-labelledby="expense-heading">
+                  <h3 id="expense-heading">Despesas</h3>
+                  <strong className="total-value">{formatMoney(dashboard.totals.expenseCents)}</strong>
+                </section>
+              </div>
             </section>
-            {dashboard.expenses.length > 0 ? (
+            {dashboard.transactions.length > 0 ? (
               <>
-                <ExpenseCharts dashboard={dashboard} />
-                <ExpenseList expenses={dashboard.expenses} />
+                <DashboardCharts dashboard={dashboard} />
+                <TransactionList transactions={dashboard.transactions} />
               </>
             ) : (
-              <section className="panel empty-panel">
-                <h2>Nenhuma despesa neste mês</h2>
-                <p className="muted">Registre um lançamento para começar a acompanhar seus gastos.</p>
+              <section className="panel">
+                <h2>{categoryId ? 'Nenhum lançamento nesta categoria e período' : 'Nenhum lançamento neste período'}</h2>
               </section>
             )}
           </div>
         )}
       </main>
       {dialogOpen && (
-        <ExpenseDialog onClose={closeDialog} onSaved={expenseSaved} onSessionEnd={onSessionEnd} />
+        <TransactionDialog categories={categories} categoryError={categoryError} onRetryCategories={retryCategories}
+          onClose={closeDialog} onSaved={transactionSaved} onSessionEnd={onSessionEnd} />
       )}
     </>
   );

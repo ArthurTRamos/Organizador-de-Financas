@@ -19,7 +19,15 @@ export interface Category {
   name: string;
 }
 
-export interface NewExpense {
+export const MOVEMENT_TYPES = ['expense', 'income'] as const;
+export type MovementType = typeof MOVEMENT_TYPES[number];
+
+export interface TransactionCategory extends Category {
+  kind: MovementType;
+}
+
+export interface NewTransaction {
+  movementType: MovementType;
   amountCents: number;
   occurredOn: string;
   categoryId: string;
@@ -34,6 +42,32 @@ export interface Expense {
   category: Category;
 }
 
+export interface Transaction extends Expense {
+  movementType: MovementType;
+}
+
+export const PERIODS = ['day', 'week', 'month', 'year'] as const;
+export type Period = typeof PERIODS[number];
+
+export interface DateRange {
+  startDate: string;
+  endDate: string;
+}
+
+export interface MovementTotals {
+  incomeCents: string;
+  expenseCents: string;
+}
+
+export interface PeriodSummary extends DateRange {
+  period: Period;
+  totals: MovementTotals;
+  byCategory: Array<TransactionCategory & { totalCents: string }>;
+  byPeriod: Array<DateRange & MovementTotals>;
+  transactions: Transaction[];
+}
+
+// Contrato do painel mensal de despesas para chamadas anteriores ao seletor de períodos.
 export interface Dashboard {
   month: string;
   totalCents: string;

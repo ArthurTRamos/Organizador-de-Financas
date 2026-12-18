@@ -5,11 +5,12 @@
 
 import { readFileSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
-import type { Category, Expense, User } from '../shared/contracts.js';
+import type { DateRange, MovementType, Transaction, TransactionCategory, User } from '../shared/contracts.js';
 import type { Persistence } from './application.js';
 
-interface ExpenseRow {
+interface TransactionRow {
   id: string;
+  movement_type: MovementType;
   amount_cents: number;
   occurred_on: string;
   description: string | null;
@@ -18,13 +19,14 @@ interface ExpenseRow {
 }
 
 /**
- * Converte uma linha do SQLite no contrato compartilhado de despesa.
+ * Converte uma linha do SQLite no contrato compartilhado de lançamento.
  * @param row Linha da consulta com a categoria associada.
- * @returns Despesa com a categoria no formato usado pela aplicação e pela API.
+ * @returns Lançamento com tipo e categoria no formato usado pela aplicação e pela API.
  */
-function toExpense(row: ExpenseRow): Expense {
+function toTransaction(row: TransactionRow): Transaction {
   return {
     id: row.id,
+    movementType: row.movement_type,
     amountCents: row.amount_cents,
     occurredOn: row.occurred_on,
     description: row.description,
@@ -34,6 +36,7 @@ function toExpense(row: ExpenseRow): Expense {
 
 const migrations = [
   { version: 1, file: new URL('./migrations/001-initial.sql', import.meta.url) },
+  { version: 2, file: new URL('./migrations/002-income-categories.sql', import.meta.url) },
 ];
 
 /**
@@ -100,26 +103,26 @@ export function openSqlite(path: string): Persistence & { close(): void } {
     WHERE s.id = ? AND s.user_id = ? AND s.expires_at > ?
   `);
   const deleteSession = db.prepare('DELETE FROM sessions WHERE id = ? AND user_id = ?');
-  const selectCategories = db.prepare("SELECT id, name FROM categories WHERE kind = 'expense'");
-  const selectCategory = db.prepare("SELECT id, name FROM categories WHERE id = ? AND kind = 'expense'");
+  const selectCategories = db.prepare('SELECT id, name, kind FROM categories');
+  const selectCategory = db.prepare('SELECT id, name, kind FROM categories WHERE id = ?');
   const selectAccount = db.prepare('SELECT id FROM accounts WHERE user_id = ? AND is_default = 1');
-  const insertExpense = db.prepare(`
+  const insertTransaction = db.prepare(`
     INSERT INTO transactions (
       id, user_id, account_id, category_id, movement_type, amount_cents, occurred_on, description, request_id
     )
-    VALUES (?, ?, ?, ?, 'expense', ?, ?, ?, ?)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT (user_id, request_id) DO NOTHING
   `);
-  const expenseProjection = `
-    SELECT t.id, t.amount_cents, t.occurred_on, t.description, t.category_id, c.name AS category_name
+  const transactionProjection = `
+    SELECT t.id, t.movement_type, t.amount_cents, t.occurred_on, t.description, t.category_id, c.name AS category_name
     FROM transactions t JOIN categories c ON c.id = t.category_id
-    WHERE t.user_id = ? AND t.movement_type = 'expense'
+    WHERE t.user_id = ?
   `;
-  const selectExpenseByRequest = db.prepare(`
-    ${expenseProjection} AND t.request_id = ?
+  const selectTransactionByRequest = db.prepare(`
+    ${transactionProjection} AND t.request_id = ?
   `);
-  const selectExpenses = db.prepare(`
-    ${expenseProjection} AND t.occurred_on BETWEEN ? AND ?
+  const selectTransactions = db.prepare(`
+    ${transactionProjection} AND t.occurred_on BETWEEN ? AND ?
     ORDER BY t.occurred_on DESC, t.id DESC
   `);
 
@@ -149,28 +152,28 @@ export function openSqlite(path: string): Persistence & { close(): void } {
     revokeSession(id, userId) {
       deleteSession.run(id, userId);
     },
-    listExpenseCategories: () => {
-      const categories = selectCategories.all() as unknown as Category[];
+    listCategories: () => {
+      const categories = selectCategories.all() as unknown as TransactionCategory[];
       return categories.sort((a, b) => {
-        if (a.id === 'outros') return 1;
-        if (b.id === 'outros') return -1;
+        const byOthers = Number(a.name === 'Outros') - Number(b.name === 'Outros');
+        if (byOthers) return byOthers;
         return a.name.localeCompare(b.name, 'pt-BR');
       });
     },
-    findExpenseCategory: (id) => selectCategory.get(id) as Category | undefined,
+    findCategory: (id) => selectCategory.get(id) as TransactionCategory | undefined,
     findDefaultAccountId: (userId) => (selectAccount.get(userId) as { id: string } | undefined)?.id,
-    saveExpense(userId, accountId, expense, requestId) {
-      const insertion = insertExpense.run(expense.id, userId, accountId, expense.category.id,
-        expense.amountCents, expense.occurredOn, expense.description, requestId);
-      if (insertion.changes) return expense;
-      // Em conflito de chave, o caso de uso compara os dados com a despesa original.
-      const existing = selectExpenseByRequest.get(userId, requestId) as unknown as ExpenseRow | undefined;
+    saveTransaction(userId, accountId, transaction, requestId) {
+      const insertion = insertTransaction.run(transaction.id, userId, accountId, transaction.category.id,
+        transaction.movementType, transaction.amountCents, transaction.occurredOn, transaction.description, requestId);
+      if (insertion.changes) return transaction;
+      // Em conflito de chave, o caso de uso compara os dados com o lançamento original.
+      const existing = selectTransactionByRequest.get(userId, requestId) as unknown as TransactionRow | undefined;
       if (!existing) throw new Error('Lançamento repetido sem registro correspondente.');
-      return toExpense(existing);
+      return toTransaction(existing);
     },
-    listMonthExpenses(userId, month) {
-      const rows = selectExpenses.all(userId, `${month}-01`, `${month}-31`) as unknown as ExpenseRow[];
-      return rows.map(toExpense);
+    listTransactions(userId, { startDate, endDate }: DateRange) {
+      const rows = selectTransactions.all(userId, startDate, endDate) as unknown as TransactionRow[];
+      return rows.map(toTransaction);
     },
   };
 }

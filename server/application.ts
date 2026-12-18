@@ -1,11 +1,15 @@
 /**
- * Propósito: Orquestra cadastro, sessão, lançamento de despesas e resumo mensal.
+ * Propósito: Orquestra cadastro, sessão, lançamentos manuais e resumos por período.
  * Fluxo: Na aplicação, recebe operações do adaptador HTTP e usa as portas de persistência e autenticação.
  */
 
 import { randomUUID } from 'node:crypto';
-import type { Category, Dashboard, Expense, NewExpense, User } from '../shared/contracts.js';
+import type {
+  Dashboard, DateRange, MovementTotals, MovementType, NewTransaction, Period, PeriodSummary,
+  Transaction, TransactionCategory, User,
+} from '../shared/contracts.js';
 import { dateInSaoPaulo } from '../shared/contracts.js';
+import { periodBounds, periodBuckets } from '../shared/periods.js';
 
 export type FailureCode =
   | 'email_in_use'
@@ -28,11 +32,11 @@ export interface Persistence {
   createSession(id: string, userId: string, expiresAt: number, now: number): void;
   findSessionUser(id: string, userId: string, now: number): User | undefined;
   revokeSession(id: string, userId: string): void;
-  listExpenseCategories(): Category[];
-  findExpenseCategory(id: string): Category | undefined;
+  listCategories(): TransactionCategory[];
+  findCategory(id: string): TransactionCategory | undefined;
   findDefaultAccountId(userId: string): string | undefined;
-  saveExpense(userId: string, accountId: string, expense: Expense, requestId: string | null): Expense;
-  listMonthExpenses(userId: string, month: string): Expense[];
+  saveTransaction(userId: string, accountId: string, transaction: Transaction, requestId: string | null): Transaction;
+  listTransactions(userId: string, bounds: DateRange): Transaction[];
 }
 
 export interface Passwords {
@@ -121,45 +125,80 @@ export function createApplication(
       const session = await tokens.verify(token, nowInSeconds());
       if (session) db.revokeSession(session.id, session.userId);
     },
-    listExpenseCategories: () => db.listExpenseCategories(),
     /**
-     * Registra uma despesa na conta padrão do usuário autenticado.
+     * Lista o catálogo fixo de categorias.
+     * @param movementType Tipo desejado. Sua ausência inclui ambos os tipos.
+     * @returns Categorias com seus respectivos tipos.
+     */
+    listCategories(movementType?: MovementType) {
+      const categories = db.listCategories();
+      return movementType ? categories.filter((category) => category.kind === movementType) : categories;
+    },
+    /**
+     * Registra uma entrada ou despesa na conta padrão do usuário autenticado.
      * @param userId Identificador confirmado pela sessão.
-     * @param input Dados validados, com valor em centavos e data em YYYY-MM-DD.
+     * @param input Tipo e dados validados, com valor em centavos e data em YYYY-MM-DD.
      * @param requestId Chave de reenvio do usuário, ou null se ausente.
-     * @returns Despesa persistida, inclusive o registro original de um reenvio idêntico.
+     * @returns Lançamento persistido, inclusive o registro original de um reenvio idêntico.
      * @throws {ApplicationError} Se a categoria for inválida, faltar conta padrão ou a chave já estiver associada a outros dados.
      */
-    createExpense(userId: string, input: NewExpense, requestId: string | null): Expense {
-      const category = db.findExpenseCategory(input.categoryId);
-      if (!category) throw new ApplicationError('invalid_category');
+    createTransaction(userId: string, input: NewTransaction, requestId: string | null): Transaction {
+      const category = db.findCategory(input.categoryId);
+      if (!category || category.kind !== input.movementType) throw new ApplicationError('invalid_category');
       const accountId = db.findDefaultAccountId(userId);
       if (!accountId) throw new ApplicationError('default_account_missing');
 
-      const expense = {
+      const transaction = {
         id: randomUUID(),
-        category,
+        movementType: input.movementType,
+        category: { id: category.id, name: category.name },
         amountCents: input.amountCents,
         occurredOn: input.occurredOn,
         description: input.description || null,
       };
-      const saved = db.saveExpense(userId, accountId, expense, requestId);
+      const saved = db.saveTransaction(userId, accountId, transaction, requestId);
       if (
-        saved.category.id !== expense.category.id || saved.amountCents !== expense.amountCents ||
-        saved.occurredOn !== expense.occurredOn || saved.description !== expense.description
+        saved.movementType !== transaction.movementType || saved.category.id !== transaction.category.id ||
+        saved.amountCents !== transaction.amountCents || saved.occurredOn !== transaction.occurredOn ||
+        saved.description !== transaction.description
       ) {
         throw new ApplicationError('request_conflict');
       }
       return saved;
     },
     /**
-     * Carrega as despesas do mês e monta o resumo.
+     * Preserva o contrato mensal das consultas de despesas anteriores ao seletor de períodos.
      * @param userId Identificador do usuário dono dos lançamentos.
      * @param month Mês em YYYY-MM. O padrão é o mês atual em São Paulo.
-     * @returns Totais em centavos, agrupamentos e despesas do período.
+     * @returns Totais, agrupamentos e despesas no formato mensal original.
      */
     dashboard(userId: string, month = dateInSaoPaulo(clock()).slice(0, 7)): Dashboard {
-      return summarizeMonth(month, db.listMonthExpenses(userId, month));
+      const bounds = periodBounds('month', `${month}-01`);
+      const transactions = db.listTransactions(userId, bounds).filter((entry) => entry.movementType === 'expense');
+      const summary = summarizePeriod('month', bounds, transactions);
+      return {
+        month,
+        totalCents: summary.totals.expenseCents,
+        byCategory: summary.byCategory.map(({ id, name, totalCents }) => ({ id, name, totalCents })),
+        byDayRange: summary.byPeriod.map(({ startDate, endDate, expenseCents }) => ({
+          fromDay: Number(startDate.slice(8)), toDay: Number(endDate.slice(8)), totalCents: expenseCents,
+        })),
+        expenses: transactions.map(({ movementType, ...expense }) => expense),
+      };
+    },
+    /**
+     * Consulta o período uma vez e aplica o filtro aos agrupamentos e à lista.
+     * @param userId Identificador do usuário dono dos lançamentos.
+     * @param period Granularidade do período.
+     * @param date Data civil de referência em YYYY-MM-DD.
+     * @param categoryId Categoria opcional para os gráficos e lançamentos.
+     * @returns Totais completos e visualizações restritas ao filtro.
+     * @throws {ApplicationError} Se a categoria informada não existir.
+     */
+    periodSummary(userId: string, period: Period, date: string, categoryId?: string): PeriodSummary {
+      if (categoryId && !db.findCategory(categoryId)) throw new ApplicationError('invalid_category');
+      const bounds = periodBounds(period, date);
+      return summarizePeriod(period, bounds, db.listTransactions(userId, bounds), categoryId);
     },
   };
 }
@@ -167,34 +206,30 @@ export function createApplication(
 export type Application = ReturnType<typeof createApplication>;
 
 /**
- * Agrupa os valores por categoria e pelas quatro faixas de dias do painel.
- * @param month Mês em YYYY-MM usado para determinar o último dia.
- * @param expenses Despesas do usuário já filtradas pelo mês.
- * @returns Resumo com totais em centavos representados como strings.
+ * Processa os lançamentos mantendo a distinção entre totais e filtro.
+ * @param period Granularidade usada para dividir as barras.
+ * @param bounds Limites inclusivos da consulta.
+ * @param transactions Lançamentos no período, ordenados pelo adaptador.
+ * @param categoryId Restrição opcional dos dados exibidos.
+ * @returns Resumo com valores exatos em strings de centavos.
  */
-function summarizeMonth(month: string, expenses: Expense[]): Dashboard {
-  const lastDay = new Date(`${month}-01T00:00:00Z`);
-  lastDay.setUTCMonth(lastDay.getUTCMonth() + 1, 0);
+function summarizePeriod(period: Period, bounds: DateRange, transactions: Transaction[], categoryId?: string): PeriodSummary {
+  const ranges = periodBuckets(period, bounds).map((range) => ({ ...range, income: 0n, expense: 0n }));
+  const categories = new Map<string, TransactionCategory & { total: bigint }>();
+  const totals = { income: 0n, expense: 0n };
+  const visible: Transaction[] = [];
 
-  const ranges = [
-    { fromDay: 1, toDay: 7, total: 0n },
-    { fromDay: 8, toDay: 14, total: 0n },
-    { fromDay: 15, toDay: 21, total: 0n },
-    { fromDay: 22, toDay: lastDay.getUTCDate(), total: 0n },
-  ];
-  const categories = new Map<string, Category & { total: bigint }>();
-  let total = 0n;
+  for (const entry of transactions) {
+    const amount = BigInt(entry.amountCents);
+    totals[entry.movementType] += amount;
+    if (categoryId && entry.category.id !== categoryId) continue;
 
-  for (const expense of expenses) {
-    const amount = BigInt(expense.amountCents);
-    const day = Number(expense.occurredOn.slice(8));
-    // A última faixa começa no dia 22 e inclui os dias 29 a 31 quando existem.
-    const range = ranges[Math.min(3, Math.floor((day - 1) / 7))];
-    const category = categories.get(expense.category.id) ?? { ...expense.category, total: 0n };
-    range.total += amount;
+    visible.push(entry);
+    const range = ranges.find((bucket) => entry.occurredOn >= bucket.startDate && entry.occurredOn <= bucket.endDate);
+    if (range) range[entry.movementType] += amount;
+    const category = categories.get(entry.category.id) ?? { ...entry.category, kind: entry.movementType, total: 0n };
     category.total += amount;
-    categories.set(category.id, category);
-    total += amount;
+    categories.set(entry.category.id, category);
   }
 
   const byCategory = [...categories.values()]
@@ -203,7 +238,18 @@ function summarizeMonth(month: string, expenses: Expense[]): Dashboard {
       return a.total > b.total ? -1 : 1;
     })
     .map(({ total, ...category }) => ({ ...category, totalCents: total.toString() }));
-  const byDayRange = ranges.map(({ total, ...range }) => ({ ...range, totalCents: total.toString() }));
+  const byPeriod = ranges.map(({ startDate, endDate, ...amounts }) => ({
+    startDate, endDate, ...toMovementTotals(amounts),
+  }));
 
-  return { month, totalCents: total.toString(), byCategory, byDayRange, expenses };
+  return { period, ...bounds, totals: toMovementTotals(totals), byCategory, byPeriod, transactions: visible };
+}
+
+/**
+ * Serializa a soma exata para o contrato JSON.
+ * @param totals Acumuladores por tipo em centavos.
+ * @returns Totais monetários em representação decimal.
+ */
+function toMovementTotals(totals: Record<MovementType, bigint>): MovementTotals {
+  return { incomeCents: totals.income.toString(), expenseCents: totals.expense.toString() };
 }

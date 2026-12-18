@@ -1,5 +1,5 @@
 /**
- * Propósito: Verifica as regras de cadastro, sessão, despesas e resumo mensal.
+ * Propósito: Verifica as regras de cadastro, sessão, lançamentos e resumos por período.
  * Fluxo: Na suíte unitária, aciona os casos de uso com portas de teste e relógio fixo.
  */
 
@@ -8,15 +8,17 @@ import test from 'node:test';
 import { createApplication, SESSION_SECONDS } from '../server/application.js';
 import type { AccessTokens, Passwords, Persistence } from '../server/application.js';
 import { MAX_AMOUNT_CENTS } from '../shared/contracts.js';
-import type { Expense, NewExpense, User } from '../shared/contracts.js';
+import type { NewTransaction, Transaction, TransactionCategory, User } from '../shared/contracts.js';
 
 const user: User = { id: 'user-1', name: 'Ana', email: 'ana@example.test' };
 const category = { id: 'alimentacao', name: 'Alimentação' };
+const expenseCategory: TransactionCategory = { ...category, kind: 'expense' };
+const incomeCategory: TransactionCategory = { id: 'salario', name: 'Salário', kind: 'income' };
 const clock = () => new Date('2024-03-01T02:00:00Z');
 const password = 'uma senha de teste longa';
-const input: NewExpense = { amountCents: 12000, categoryId: category.id, occurredOn: '2024-02-29' };
-const original: Expense = {
-  id: 'expense-1', amountCents: input.amountCents, occurredOn: input.occurredOn, category, description: null,
+const input: NewTransaction = { movementType: 'expense', amountCents: 12000, categoryId: category.id, occurredOn: '2024-02-29' };
+const original: Transaction = {
+  movementType: 'expense', id: 'expense-1', amountCents: input.amountCents, occurredOn: input.occurredOn, category, description: null,
 };
 
 /** Interrompe o teste se o caso de uso chamar uma dependência fora do cenário. */
@@ -38,11 +40,11 @@ function applicationFor(overrides: {
     createSession: unexpected,
     findSessionUser: unexpected,
     revokeSession: unexpected,
-    listExpenseCategories: unexpected,
-    findExpenseCategory: unexpected,
+    listCategories: unexpected,
+    findCategory: unexpected,
     findDefaultAccountId: unexpected,
-    saveExpense: unexpected,
-    listMonthExpenses: unexpected,
+    saveTransaction: unexpected,
+    listTransactions: unexpected,
     ...overrides.db,
   }, {
     hash: unexpected,
@@ -119,26 +121,26 @@ test('autenticação rejeita token válido cuja sessão já foi revogada', async
 });
 
 test('lançamento com categoria desconhecida termina antes de consultar a conta', () => {
-  const application = applicationFor({ db: { findExpenseCategory: () => undefined } });
+  const application = applicationFor({ db: { findCategory: () => undefined } });
 
-  assert.throws(() => application.createExpense(user.id, input, null), { code: 'invalid_category' });
+  assert.throws(() => application.createTransaction(user.id, input, null), { code: 'invalid_category' });
 });
 
 test('reenvio idêntico devolve a despesa original e outros valores geram conflito', () => {
   const requestId = 'a'.repeat(32);
   const application = applicationFor({
     db: {
-      findExpenseCategory: () => category,
+      findCategory: () => expenseCategory,
       findDefaultAccountId: () => 'conta-principal',
-      saveExpense(owner, account, _expense, key) {
+      saveTransaction(owner, account, _expense, key) {
         assert.deepEqual([owner, account, key], [user.id, 'conta-principal', requestId]);
         return original;
       },
     },
   });
 
-  assert.equal(application.createExpense(user.id, input, requestId), original);
-  assert.throws(() => application.createExpense(user.id, { ...input, amountCents: 1 }, requestId),
+  assert.equal(application.createTransaction(user.id, input, requestId), original);
+  assert.throws(() => application.createTransaction(user.id, { ...input, amountCents: 1 }, requestId),
     { code: 'request_conflict' });
 });
 
@@ -149,8 +151,9 @@ test('resumo usa o mês de São Paulo, inclui o dia bissexto e conserva centavos
   const expectedTotal = String(BigInt(MAX_AMOUNT_CENTS) * 100n - 1n);
   const application = applicationFor({
     db: {
-      listMonthExpenses(userId, month) {
-        assert.deepEqual([userId, month], [user.id, '2024-02']);
+      listTransactions(userId, bounds) {
+        assert.equal(userId, user.id);
+        assert.deepEqual(bounds, { startDate: '2024-02-01', endDate: '2024-02-29' });
         return expenses;
       },
     },
@@ -160,4 +163,51 @@ test('resumo usa o mês de São Paulo, inclui o dia bissexto e conserva centavos
   assert.equal(dashboard.totalCents, expectedTotal);
   assert.deepEqual(dashboard.byCategory, [{ ...category, totalCents: expectedTotal }]);
   assert.deepEqual(dashboard.byDayRange.at(-1), { fromDay: 22, toDay: 29, totalCents: expectedTotal });
+});
+
+test('entrada exige uma categoria de entrada e mantém o tipo ao persistir', () => {
+  const application = applicationFor({
+    db: {
+      findCategory: (id) => id === incomeCategory.id ? incomeCategory : expenseCategory,
+      findDefaultAccountId: () => 'conta-principal',
+      saveTransaction(owner, account, entry) {
+        assert.deepEqual([owner, account, entry.movementType], [user.id, 'conta-principal', 'income']);
+        return entry;
+      },
+    },
+  });
+
+  assert.throws(() => application.createTransaction(user.id, { ...input, movementType: 'income' }, null),
+    { code: 'invalid_category' });
+  const entry = application.createTransaction(user.id, {
+    ...input, movementType: 'income', categoryId: incomeCategory.id,
+  }, null);
+  assert.equal(entry.movementType, 'income');
+  assert.equal(entry.category.id, incomeCategory.id);
+});
+
+test('filtro restringe as séries, categorias e lista sem reduzir os totais do período', () => {
+  const income: Transaction = {
+    ...original,
+    id: 'income-1',
+    movementType: 'income',
+    amountCents: 250000,
+    category: { id: incomeCategory.id, name: incomeCategory.name },
+  };
+  const application = applicationFor({
+    db: {
+      findCategory: (id) => id === incomeCategory.id ? incomeCategory : undefined,
+      listTransactions: () => [original, income],
+    },
+  });
+
+  const summary = application.periodSummary(user.id, 'day', input.occurredOn, incomeCategory.id);
+  assert.deepEqual(summary.totals, { incomeCents: '250000', expenseCents: '12000' });
+  assert.deepEqual(summary.byPeriod, [{
+    startDate: input.occurredOn, endDate: input.occurredOn, incomeCents: '250000', expenseCents: '0',
+  }]);
+  assert.deepEqual(summary.byCategory, [{ ...incomeCategory, totalCents: '250000' }]);
+  assert.deepEqual(summary.transactions, [income]);
+  assert.throws(() => application.periodSummary(user.id, 'day', input.occurredOn, 'invalida'),
+    { code: 'invalid_category' });
 });

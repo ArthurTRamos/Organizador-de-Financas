@@ -7,7 +7,7 @@ import express from 'express';
 import type { CookieOptions, ErrorRequestHandler, Request, RequestHandler } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
-import { MAX_AMOUNT_CENTS, MAX_DESCRIPTION, MIN_PASSWORD } from '../shared/contracts.js';
+import { MAX_AMOUNT_CENTS, MAX_DESCRIPTION, MIN_PASSWORD, MOVEMENT_TYPES, PERIODS } from '../shared/contracts.js';
 import { ApplicationError, SESSION_SECONDS } from './application.js';
 import type { Application, FailureCode } from './application.js';
 
@@ -26,20 +26,25 @@ const date = z.string().regex(/^(?!0000)\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[0
   const parsed = new Date(`${value}T00:00:00Z`);
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 });
-const expenseBody = z.strictObject({
+const categoryId = z.string().min(1).max(64);
+const movementType = z.enum(MOVEMENT_TYPES);
+const transactionBody = z.strictObject({
+  movementType: movementType.optional(),
   amountCents: z.number().int().min(1).max(MAX_AMOUNT_CENTS),
   occurredOn: date,
-  categoryId: z.string().min(1).max(64),
+  categoryId,
   description: z.string().trim().max(MAX_DESCRIPTION).optional(),
 });
-const period = z.string().regex(/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/).optional();
+const month = z.string().regex(/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/).optional();
+const dashboardQuery = z.strictObject({ period: z.enum(PERIODS), date, categoryId: categoryId.optional() });
+const categoryKind = z.enum([...MOVEMENT_TYPES, 'all']).optional();
 const requestId = z.string().regex(/^[a-f0-9]{32}$/).optional();
 
 const responses: Record<FailureCode, [number, string]> = {
   email_in_use: [409, 'Já existe uma conta com esse e-mail.'],
   invalid_credentials: [401, 'E-mail ou senha inválidos.'],
   unauthorized: [401, 'Entre na sua conta para continuar.'],
-  invalid_category: [422, 'Selecione uma categoria de despesa válida.'],
+  invalid_category: [422, 'Selecione uma categoria válida para a operação.'],
   request_conflict: [409, 'Esta solicitação já foi usada com outros dados.'],
   default_account_missing: [500, 'Não foi possível localizar a conta principal.'],
 };
@@ -115,17 +120,29 @@ export function createHttpApp(
     res.clearCookie(cookieName, cookie).status(204).end();
   });
 
-  api.get('/categories', requireAuth, (_req, res) => res.json(application.listExpenseCategories()));
+  api.get('/categories', requireAuth, (req, res) => {
+    const kind = categoryKind.parse(req.query.movementType);
+    const categories = application.listCategories(kind === 'all' ? undefined : kind ?? 'expense');
+    res.json(kind ? categories : categories.map(({ id, name }) => ({ id, name })));
+  });
 
   api.post('/transactions', requireAuth, (req, res) => {
-    const expense = application.createExpense(
-      res.locals.user.id, expenseBody.parse(req.body), requestId.parse(req.get('Idempotency-Key')) ?? null,
+    const input = transactionBody.parse(req.body);
+    const transaction = application.createTransaction(
+      res.locals.user.id, { ...input, movementType: input.movementType ?? 'expense' },
+      requestId.parse(req.get('Idempotency-Key')) ?? null,
     );
-    res.status(201).json(expense);
+    res.status(201).json(transaction);
   });
 
   api.get('/dashboard', requireAuth, (req, res) => {
-    res.json(application.dashboard(res.locals.user.id, period.parse(req.query.month)));
+    const query = req.query;
+    if (query.period === undefined && query.date === undefined && query.categoryId === undefined) {
+      res.json(application.dashboard(res.locals.user.id, month.parse(query.month)));
+      return;
+    }
+    const filters = dashboardQuery.parse(query);
+    res.json(application.periodSummary(res.locals.user.id, filters.period, filters.date, filters.categoryId));
   });
 
   api.use((_req, res) => res.status(404).json({ code: 'not_found', message: 'Rota não encontrada.' }));
