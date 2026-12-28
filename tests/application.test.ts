@@ -1,6 +1,6 @@
 /**
  * Propósito: Verifica as regras de cadastro, sessão, lançamentos e resumos por período.
- * Fluxo: Na suíte unitária, aciona os casos de uso com portas de teste e relógio fixo.
+ * Fluxo: Na suíte unitária, aciona os casos de uso com portas assíncronas de teste e relógio fixo.
  */
 
 import assert from 'node:assert/strict';
@@ -60,7 +60,7 @@ function applicationFor(overrides: {
 test('cadastro normaliza o e-mail e envia apenas o hash à persistência', async () => {
   const application = applicationFor({
     db: {
-      createUserWithDefaultAccount(newUser, hash, accountId) {
+      async createUserWithDefaultAccount(newUser, hash, accountId) {
         assert.equal(newUser.email, user.email);
         assert.equal(hash, 'hash-de-teste');
         assert.notEqual(accountId, newUser.id);
@@ -79,17 +79,31 @@ test('cadastro normaliza o e-mail e envia apenas o hash à persistência', async
   assert.deepEqual(registered, { id: registered.id, name: user.name, email: user.email });
 });
 
+test('cadastro propaga a falha assíncrona de persistência', async () => {
+  const failure = new Error('falha de gravação');
+  const application = applicationFor({
+    db: {
+      async createUserWithDefaultAccount() {
+        await Promise.resolve();
+        throw failure;
+      },
+    },
+    passwords: { hash: async () => 'hash-de-teste' },
+  });
+  await assert.rejects(application.register({ name: user.name, email: user.email, password }), failure);
+});
+
 test('login usa o mesmo prazo de expiração na assinatura e na persistência', async () => {
   const now = clock().getTime() / 1000;
   const expiration = now + SESSION_SECONDS;
   let sessionId: string | undefined;
   const application = applicationFor({
     db: {
-      findCredentials(email) {
+      async findCredentials(email) {
         assert.equal(email, user.email);
         return { user, passwordHash: 'hash-de-teste' };
       },
-      createSession(id, userId, expiresAt, issuedAt) {
+      async createSession(id, userId, expiresAt, issuedAt) {
         assert(sessionId);
         assert.deepEqual([id, userId, expiresAt, issuedAt], [sessionId, user.id, expiration, now]);
       },
@@ -113,45 +127,45 @@ test('login usa o mesmo prazo de expiração na assinatura e na persistência', 
 
 test('autenticação rejeita token válido cuja sessão já foi revogada', async () => {
   const application = applicationFor({
-    db: { findSessionUser: () => undefined },
+    db: { findSessionUser: async () => undefined },
     tokens: { verify: async () => ({ id: 'sessao-revogada', userId: user.id }) },
   });
 
   await assert.rejects(application.authenticate('jwt-de-teste'), { code: 'unauthorized' });
 });
 
-test('lançamento com categoria desconhecida termina antes de consultar a conta', () => {
-  const application = applicationFor({ db: { findCategory: () => undefined } });
+test('lançamento com categoria desconhecida termina antes de consultar a conta', async () => {
+  const application = applicationFor({ db: { findCategory: async () => undefined } });
 
-  assert.throws(() => application.createTransaction(user.id, input, null), { code: 'invalid_category' });
+  await assert.rejects(application.createTransaction(user.id, input, null), { code: 'invalid_category' });
 });
 
-test('reenvio idêntico devolve a despesa original e outros valores geram conflito', () => {
+test('reenvio idêntico devolve a despesa original e outros valores geram conflito', async () => {
   const requestId = 'a'.repeat(32);
   const application = applicationFor({
     db: {
-      findCategory: () => expenseCategory,
-      findDefaultAccountId: () => 'conta-principal',
-      saveTransaction(owner, account, _expense, key) {
+      findCategory: async () => expenseCategory,
+      findDefaultAccountId: async () => 'conta-principal',
+      async saveTransaction(owner, account, _expense, key) {
         assert.deepEqual([owner, account, key], [user.id, 'conta-principal', requestId]);
         return original;
       },
     },
   });
 
-  assert.equal(application.createTransaction(user.id, input, requestId), original);
-  assert.throws(() => application.createTransaction(user.id, { ...input, amountCents: 1 }, requestId),
+  assert.equal(await application.createTransaction(user.id, input, requestId), original);
+  await assert.rejects(application.createTransaction(user.id, { ...input, amountCents: 1 }, requestId),
     { code: 'request_conflict' });
 });
 
-test('resumo usa o mês de São Paulo, inclui o dia bissexto e conserva centavos em somas grandes', () => {
+test('resumo usa o mês de São Paulo, inclui o dia bissexto e conserva centavos em somas grandes', async () => {
   const expense = { ...original, amountCents: MAX_AMOUNT_CENTS };
   const expenses = Array.from({ length: 100 }, (_, index) => ({ ...expense, id: String(index) }));
   expenses[0].amountCents -= 1;
   const expectedTotal = String(BigInt(MAX_AMOUNT_CENTS) * 100n - 1n);
   const application = applicationFor({
     db: {
-      listTransactions(userId, bounds) {
+      async listTransactions(userId, bounds) {
         assert.equal(userId, user.id);
         assert.deepEqual(bounds, { startDate: '2024-02-01', endDate: '2024-02-29' });
         return expenses;
@@ -159,34 +173,34 @@ test('resumo usa o mês de São Paulo, inclui o dia bissexto e conserva centavos
     },
   });
 
-  const dashboard = application.dashboard(user.id);
+  const dashboard = await application.dashboard(user.id);
   assert.equal(dashboard.totalCents, expectedTotal);
   assert.deepEqual(dashboard.byCategory, [{ ...category, totalCents: expectedTotal }]);
   assert.deepEqual(dashboard.byDayRange.at(-1), { fromDay: 22, toDay: 29, totalCents: expectedTotal });
 });
 
-test('entrada exige uma categoria de entrada e mantém o tipo ao persistir', () => {
+test('entrada exige uma categoria de entrada e mantém o tipo ao persistir', async () => {
   const application = applicationFor({
     db: {
-      findCategory: (id) => id === incomeCategory.id ? incomeCategory : expenseCategory,
-      findDefaultAccountId: () => 'conta-principal',
-      saveTransaction(owner, account, entry) {
+      findCategory: async (id) => id === incomeCategory.id ? incomeCategory : expenseCategory,
+      findDefaultAccountId: async () => 'conta-principal',
+      async saveTransaction(owner, account, entry) {
         assert.deepEqual([owner, account, entry.movementType], [user.id, 'conta-principal', 'income']);
         return entry;
       },
     },
   });
 
-  assert.throws(() => application.createTransaction(user.id, { ...input, movementType: 'income' }, null),
+  await assert.rejects(application.createTransaction(user.id, { ...input, movementType: 'income' }, null),
     { code: 'invalid_category' });
-  const entry = application.createTransaction(user.id, {
+  const entry = await application.createTransaction(user.id, {
     ...input, movementType: 'income', categoryId: incomeCategory.id,
   }, null);
   assert.equal(entry.movementType, 'income');
   assert.equal(entry.category.id, incomeCategory.id);
 });
 
-test('filtro restringe as séries, categorias e lista sem reduzir os totais do período', () => {
+test('filtro restringe as séries, categorias e lista sem reduzir os totais do período', async () => {
   const income: Transaction = {
     ...original,
     id: 'income-1',
@@ -196,18 +210,18 @@ test('filtro restringe as séries, categorias e lista sem reduzir os totais do p
   };
   const application = applicationFor({
     db: {
-      findCategory: (id) => id === incomeCategory.id ? incomeCategory : undefined,
-      listTransactions: () => [original, income],
+      findCategory: async (id) => id === incomeCategory.id ? incomeCategory : undefined,
+      listTransactions: async () => [original, income],
     },
   });
 
-  const summary = application.periodSummary(user.id, 'day', input.occurredOn, incomeCategory.id);
+  const summary = await application.periodSummary(user.id, 'day', input.occurredOn, incomeCategory.id);
   assert.deepEqual(summary.totals, { incomeCents: '250000', expenseCents: '12000' });
   assert.deepEqual(summary.byPeriod, [{
     startDate: input.occurredOn, endDate: input.occurredOn, incomeCents: '250000', expenseCents: '0',
   }]);
   assert.deepEqual(summary.byCategory, [{ ...incomeCategory, totalCents: '250000' }]);
   assert.deepEqual(summary.transactions, [income]);
-  assert.throws(() => application.periodSummary(user.id, 'day', input.occurredOn, 'invalida'),
+  await assert.rejects(application.periodSummary(user.id, 'day', input.occurredOn, 'invalida'),
     { code: 'invalid_category' });
 });

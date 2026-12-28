@@ -71,6 +71,10 @@ test('registra entrada e despesa e verifica os filtros no painel', async ({ page
   await expect(expenses).toContainText(money);
   await expect(movements.locator('.movement-bar.income')).toHaveCount(0);
   await expect(movements.locator('.movement-bar.expense')).toHaveCount(1);
+  const expenseColor = await movements.locator('.movement-bar.expense').evaluate((bar) => getComputedStyle(bar).fill);
+  await expect(expenses).toHaveCSS('background-color', expenseColor);
+  await expect(expenses.getByRole('heading')).toHaveCSS('color', 'rgb(255, 255, 255)');
+  await expect(expenses.locator('strong')).toHaveCSS('color', 'rgb(255, 255, 255)');
   await expect(movements).toContainText(money);
   await expect(categories).toContainText(money);
   await expect(list).toContainText('Supermercado');
@@ -130,6 +134,31 @@ test('registra entrada e despesa e verifica os filtros no painel', async ({ page
   await expect(income).toContainText(incoming);
   await filter.selectOption('');
   await expect(list.getByRole('listitem')).toHaveCount(2);
+
+  const openPicker = page.getByRole('button', { name: /^Escolher período/ });
+  const picker = page.getByRole('form', { name: 'Escolher período' });
+  const apply = picker.getByRole('button', { name: 'Aplicar período' });
+  await openPicker.click();
+  await picker.getByLabel('Ano').fill('2020');
+  await apply.click();
+  await expect(empty).toBeVisible();
+  await expect(openPicker).toHaveAccessibleName('Escolher período: 2020');
+
+  await page.getByRole('button', { name: 'Mês', exact: true }).click();
+  await openPicker.click();
+  await expect(picker.getByLabel('Mês').getByRole('option')).toHaveCount(12);
+  await picker.getByLabel('Ano').fill('2025');
+  await picker.getByLabel('Mês').selectOption('12');
+  await apply.click();
+  await expect(list.getByRole('listitem')).toHaveCount(2);
+
+  for (const [group, label] of [['Semana', 'Data na semana'], ['Dia', 'Data']] as const) {
+    await page.getByRole('button', { name: group, exact: true }).click();
+    await openPicker.click();
+    await picker.getByLabel(label).fill('2025-12-31');
+    await apply.click();
+    await expect(list.getByRole('listitem')).toHaveCount(2);
+  }
 
   await page.reload();
   await expect(page.getByRole('heading', { name: 'Visão geral' })).toBeVisible();

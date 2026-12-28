@@ -1,5 +1,7 @@
 -- Propósito: Cria o esquema inicial e insere o catálogo fixo de categorias.
--- Fluxo: O adaptador SQLite aplica esta migration ao inicializar a persistência.
+-- Fluxo: O Prisma Migrate cria a estrutura inicial do banco SQLite.
+
+BEGIN IMMEDIATE;
 
 CREATE TABLE users (
   id TEXT PRIMARY KEY,
@@ -59,3 +61,8 @@ CREATE TABLE sessions (
 ) STRICT;
 
 CREATE INDEX sessions_by_expiration ON sessions (expires_at);
+
+-- O histórico anterior à adoção do Prisma é preservado para a transição.
+CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY) STRICT;
+INSERT INTO schema_migrations VALUES (1);
+COMMIT;

@@ -6,6 +6,22 @@
 import { MAX_AMOUNT_CENTS } from '../../shared/contracts.js';
 import type { DateRange, Period } from '../../shared/contracts.js';
 
+/**
+ * Converte a seleção direta numa data civil aceita pelo painel.
+ * @param period Granularidade selecionada.
+ * @param fields Dia de referência ou ano e mês preenchidos no seletor.
+ * @returns Data em YYYY-MM-DD ou undefined se a seleção for inválida.
+ */
+export function periodSelectionDate(period: Period, fields: { date: string; year: string; month: string }) {
+  const usesDate = period === 'day' || period === 'week';
+  if (!usesDate && !/^\d{1,4}$/.test(fields.year)) return undefined;
+  const date = usesDate ? fields.date :
+    `${fields.year.padStart(4, '0')}-${period === 'month' ? fields.month : '01'}-01`;
+  if (!/^(?!0000)\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[01])$/.test(date)) return undefined;
+  const parsed = new Date(`${date}T00:00:00Z`);
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === date ? date : undefined;
+}
+
 const brl = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
 const monthFormat = new Intl.DateTimeFormat('pt-BR', { month: 'long', year: 'numeric', timeZone: 'UTC' });
 const dayFormat = new Intl.DateTimeFormat('pt-BR', { day: 'numeric', month: 'short', timeZone: 'UTC' });

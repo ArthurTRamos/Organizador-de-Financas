@@ -1,0 +1,3 @@
+# Propósito: Registra o conector das migrations Prisma.
+# Fluxo: O Prisma Migrate usa este conector ao aplicar o histórico.
+provider = "sqlite"

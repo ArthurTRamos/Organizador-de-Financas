@@ -13,9 +13,9 @@ O primeiro fluxo entregue permite **criar uma conta de usuário, entrar, cadastr
 | Interface | React, com layout responsivo para desktop e celular. |
 | API | Node.js com Express. |
 | Arquitetura | Hexagonal. A aplicação define os casos de uso e as interfaces de que precisa. HTTP, persistência e integração bancária ficam nos adaptadores. |
-| Banco | PostgreSQL. O esquema tem relações entre usuários, contas, categorias e lançamentos. Chaves estrangeiras e unicidade ajudam a garantir a integridade, e SQL atende aos filtros e às somas por período. |
+| Banco | SQLite com Prisma ORM e Prisma Migrate na versão atual. PostgreSQL está previsto para uma etapa futura. Chaves estrangeiras e unicidade protegem as relações entre usuários, contas, categorias e lançamentos. |
 
-O React chama a API do Express. O adaptador HTTP obtém o usuário autenticado e chama o caso de uso, como `RegistrarDespesa` ou `ConsultarResumo`. O adaptador PostgreSQL persiste os movimentos e executa as agregações. A futura importação pode reaproveitar as regras de registro e classificação.
+O React chama a API do Express. O adaptador HTTP obtém o usuário autenticado e chama o caso de uso. O adaptador Prisma persiste e consulta os movimentos no SQLite, e a aplicação calcula os resumos. A futura importação pode reaproveitar as regras de registro e classificação.
 
 ## Modelo inicial de dados
 
@@ -114,7 +114,6 @@ Para acompanhar patrimônio e rendimento, adicionar `investment_valuations` para
 
 ## Em aberto
 
-- Definir ORM ou ferramenta de migrations e o mecanismo de sessão.
 - Detalhar a modelagem de transferências entre contas próprias e do ciclo de compras e pagamentos de cartão.
 - Escolher provedor de Open Finance e validar produtos cobertos, reconexões e identificadores externos.
 - Escolher o modelo de IA e avaliar se o assistente terá clientes externos via MCP.

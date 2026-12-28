@@ -3,7 +3,7 @@
  * Fluxo: No painel, usa o catálogo compartilhado e devolve o lançamento à tela de resumo.
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { MovementType, NewTransaction, Transaction, TransactionCategory } from '../../shared/contracts.js';
 import { dateInSaoPaulo, MAX_DESCRIPTION } from '../../shared/contracts.js';
@@ -30,7 +30,8 @@ export function TransactionDialog({ categories, categoryError, onRetryCategories
   const [error, setError] = useState('');
   const [amountError, setAmountError] = useState(false);
 
-  useEffect(() => {
+  // O diálogo deve fechar durante a desmontagem, antes da restauração do foco pelo painel.
+  useLayoutEffect(() => {
     const element = dialog.current;
     if (!element) return;
     element.showModal();

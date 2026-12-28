@@ -120,29 +120,29 @@ export function createHttpApp(
     res.clearCookie(cookieName, cookie).status(204).end();
   });
 
-  api.get('/categories', requireAuth, (req, res) => {
+  api.get('/categories', requireAuth, async (req, res) => {
     const kind = categoryKind.parse(req.query.movementType);
-    const categories = application.listCategories(kind === 'all' ? undefined : kind ?? 'expense');
+    const categories = await application.listCategories(kind === 'all' ? undefined : kind ?? 'expense');
     res.json(kind ? categories : categories.map(({ id, name }) => ({ id, name })));
   });
 
-  api.post('/transactions', requireAuth, (req, res) => {
+  api.post('/transactions', requireAuth, async (req, res) => {
     const input = transactionBody.parse(req.body);
-    const transaction = application.createTransaction(
+    const transaction = await application.createTransaction(
       res.locals.user.id, { ...input, movementType: input.movementType ?? 'expense' },
       requestId.parse(req.get('Idempotency-Key')) ?? null,
     );
     res.status(201).json(transaction);
   });
 
-  api.get('/dashboard', requireAuth, (req, res) => {
+  api.get('/dashboard', requireAuth, async (req, res) => {
     const query = req.query;
     if (query.period === undefined && query.date === undefined && query.categoryId === undefined) {
-      res.json(application.dashboard(res.locals.user.id, month.parse(query.month)));
+      res.json(await application.dashboard(res.locals.user.id, month.parse(query.month)));
       return;
     }
     const filters = dashboardQuery.parse(query);
-    res.json(application.periodSummary(res.locals.user.id, filters.period, filters.date, filters.categoryId));
+    res.json(await application.periodSummary(res.locals.user.id, filters.period, filters.date, filters.categoryId));
   });
 
   api.use((_req, res) => res.status(404).json({ code: 'not_found', message: 'Rota não encontrada.' }));

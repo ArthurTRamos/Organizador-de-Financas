@@ -1,10 +1,10 @@
 /**
  * Propósito: Monta e inicia o servidor com os adaptadores configurados para o ambiente.
- * Fluxo: Na composição, conecta Express, casos de uso, SQLite e os adaptadores de autenticação.
+ * Fluxo: Na composição, conecta Express, os casos de uso, o adaptador Prisma e a autenticação.
  */
 
-import { existsSync, mkdirSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
+import { existsSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { loadEnvFile } from 'node:process';
 import { createApplication } from './application.js';
 import { createHttpApp } from './http.js';
@@ -23,13 +23,17 @@ if (webDirectory && !existsSync(resolve(webDirectory, 'index.html'))) {
 const tokens = createAccessTokens(Buffer.from(process.env.JWT_SECRET ?? '', 'base64url'));
 const passwords = await createPasswords();
 const databasePath = process.env.DATABASE_PATH || 'data/clara.sqlite';
-if (databasePath !== ':memory:') mkdirSync(dirname(databasePath), { recursive: true });
-const db = openSqlite(databasePath);
+const db = await openSqlite(databasePath);
 const app = createHttpApp(createApplication(db, passwords, tokens), { appOrigin, webDirectory });
 
 const server = app.listen(port, process.env.HOST ?? '127.0.0.1', () => {
   console.log(`Clara pronta em ${appOrigin}`);
 });
 for (const signal of ['SIGINT', 'SIGTERM'] as const) {
-  process.once(signal, () => server.close(() => db.close()));
+  process.once(signal, () => server.close(() => {
+    void db.close().catch((error) => {
+      console.error('Falha ao fechar o banco.', error);
+      process.exitCode = 1;
+    });
+  }));
 }

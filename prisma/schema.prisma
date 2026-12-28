@@ -1,0 +1,87 @@
+// Propósito: Mapeia o esquema SQLite da Clara para o Prisma Client.
+// Fluxo: O adaptador de persistência usa os modelos e o Prisma Migrate mantém o esquema físico.
+
+generator client {
+  provider        = "prisma-client"
+  output          = "../server/generated/prisma"
+  moduleFormat    = "esm"
+  previewFeatures = ["partialIndexes"]
+}
+
+datasource db {
+  provider = "sqlite"
+}
+
+enum MovementType {
+  expense
+  income
+}
+
+model User {
+  id           String    @id
+  name         String
+  email        String    @unique
+  passwordHash String    @map("password_hash")
+  accounts     Account[]
+  sessions     Session[]
+
+  @@map("users")
+}
+
+model Account {
+  id           String        @id
+  userId       String        @map("user_id")
+  name         String
+  isDefault    Int           @default(0) @map("is_default")
+  user         User          @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  transactions Transaction[]
+
+  @@unique([userId, id])
+  @@unique([userId], map: "accounts_default_per_user", where: raw("is_default = 1"))
+  @@map("accounts")
+}
+
+model Category {
+  id           String        @id
+  name         String
+  kind         MovementType
+  transactions Transaction[]
+
+  @@unique([id, kind])
+  @@map("categories")
+}
+
+model Transaction {
+  id           String       @id
+  userId       String       @map("user_id")
+  accountId    String       @map("account_id")
+  categoryId   String       @map("category_id")
+  movementType MovementType @map("movement_type")
+  amountCents  BigInt       @map("amount_cents")
+  occurredOn   String       @map("occurred_on")
+  description  String?
+  requestId    String?      @map("request_id")
+  account      Account      @relation(fields: [userId, accountId], references: [userId, id], onDelete: NoAction, onUpdate: NoAction)
+  category     Category     @relation(fields: [categoryId, movementType], references: [id, kind], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([userId, requestId])
+  @@index([userId, occurredOn(sort: Desc), id(sort: Desc)], map: "transactions_by_owner_and_date")
+  @@map("transactions")
+}
+
+model Session {
+  id        String @id
+  userId    String @map("user_id")
+  expiresAt BigInt @map("expires_at")
+  user      User   @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([expiresAt], map: "sessions_by_expiration")
+  @@map("sessions")
+}
+
+// Mantido para reconhecer bancos da versão anterior. A partir do Prisma, o histórico ativo é _prisma_migrations.
+model LegacySchemaMigration {
+  version Int @id
+
+  @@map("schema_migrations")
+}

@@ -27,16 +27,16 @@ export class ApplicationError extends Error {
 }
 
 export interface Persistence {
-  createUserWithDefaultAccount(user: User, passwordHash: string, accountId: string): boolean;
-  findCredentials(email: string): { user: User; passwordHash: string } | undefined;
-  createSession(id: string, userId: string, expiresAt: number, now: number): void;
-  findSessionUser(id: string, userId: string, now: number): User | undefined;
-  revokeSession(id: string, userId: string): void;
-  listCategories(): TransactionCategory[];
-  findCategory(id: string): TransactionCategory | undefined;
-  findDefaultAccountId(userId: string): string | undefined;
-  saveTransaction(userId: string, accountId: string, transaction: Transaction, requestId: string | null): Transaction;
-  listTransactions(userId: string, bounds: DateRange): Transaction[];
+  createUserWithDefaultAccount(user: User, passwordHash: string, accountId: string): Promise<boolean>;
+  findCredentials(email: string): Promise<{ user: User; passwordHash: string } | undefined>;
+  createSession(id: string, userId: string, expiresAt: number, now: number): Promise<void>;
+  findSessionUser(id: string, userId: string, now: number): Promise<User | undefined>;
+  revokeSession(id: string, userId: string): Promise<void>;
+  listCategories(): Promise<TransactionCategory[]>;
+  findCategory(id: string): Promise<TransactionCategory | undefined>;
+  findDefaultAccountId(userId: string): Promise<string | undefined>;
+  saveTransaction(userId: string, accountId: string, transaction: Transaction, requestId: string | null): Promise<Transaction>;
+  listTransactions(userId: string, bounds: DateRange): Promise<Transaction[]>;
 }
 
 export interface Passwords {
@@ -78,7 +78,7 @@ export function createApplication(
   async function authenticate(token: string) {
     const now = nowInSeconds();
     const session = await tokens.verify(token, now);
-    const user = session && db.findSessionUser(session.id, session.userId, now);
+    const user = session && await db.findSessionUser(session.id, session.userId, now);
     if (!session || !user) throw new ApplicationError('unauthorized');
     return { user, sessionId: session.id };
   }
@@ -93,7 +93,7 @@ export function createApplication(
     async register(input: { name: string; email: string; password: string }) {
       const user = { id: randomUUID(), name: input.name, email: normalizeEmail(input.email) };
       const passwordHash = await passwords.hash(input.password);
-      if (!db.createUserWithDefaultAccount(user, passwordHash, randomUUID())) {
+      if (!await db.createUserWithDefaultAccount(user, passwordHash, randomUUID())) {
         throw new ApplicationError('email_in_use');
       }
       return user;
@@ -105,7 +105,7 @@ export function createApplication(
      * @throws {ApplicationError} Se as credenciais forem inválidas.
      */
     async login(input: { email: string; password: string }) {
-      const credentials = db.findCredentials(normalizeEmail(input.email));
+      const credentials = await db.findCredentials(normalizeEmail(input.email));
       const valid = await passwords.verify(credentials?.passwordHash, input.password);
       if (!valid || !credentials) throw new ApplicationError('invalid_credentials');
 
@@ -113,7 +113,7 @@ export function createApplication(
       const { user } = credentials;
       const session = { id: randomUUID(), userId: user.id, expiresAt: now + SESSION_SECONDS };
       const token = await tokens.sign(session, now);
-      db.createSession(session.id, session.userId, session.expiresAt, now);
+      await db.createSession(session.id, session.userId, session.expiresAt, now);
       return { user, token };
     },
     authenticate,
@@ -123,15 +123,15 @@ export function createApplication(
      */
     async logout(token: string) {
       const session = await tokens.verify(token, nowInSeconds());
-      if (session) db.revokeSession(session.id, session.userId);
+      if (session) await db.revokeSession(session.id, session.userId);
     },
     /**
      * Lista o catálogo fixo de categorias.
      * @param movementType Tipo desejado. Sua ausência inclui ambos os tipos.
      * @returns Categorias com seus respectivos tipos.
      */
-    listCategories(movementType?: MovementType) {
-      const categories = db.listCategories();
+    async listCategories(movementType?: MovementType) {
+      const categories = await db.listCategories();
       return movementType ? categories.filter((category) => category.kind === movementType) : categories;
     },
     /**
@@ -142,10 +142,10 @@ export function createApplication(
      * @returns Lançamento persistido, inclusive o registro original de um reenvio idêntico.
      * @throws {ApplicationError} Se a categoria for inválida, faltar conta padrão ou a chave já estiver associada a outros dados.
      */
-    createTransaction(userId: string, input: NewTransaction, requestId: string | null): Transaction {
-      const category = db.findCategory(input.categoryId);
+    async createTransaction(userId: string, input: NewTransaction, requestId: string | null): Promise<Transaction> {
+      const category = await db.findCategory(input.categoryId);
       if (!category || category.kind !== input.movementType) throw new ApplicationError('invalid_category');
-      const accountId = db.findDefaultAccountId(userId);
+      const accountId = await db.findDefaultAccountId(userId);
       if (!accountId) throw new ApplicationError('default_account_missing');
 
       const transaction = {
@@ -156,7 +156,7 @@ export function createApplication(
         occurredOn: input.occurredOn,
         description: input.description || null,
       };
-      const saved = db.saveTransaction(userId, accountId, transaction, requestId);
+      const saved = await db.saveTransaction(userId, accountId, transaction, requestId);
       if (
         saved.movementType !== transaction.movementType || saved.category.id !== transaction.category.id ||
         saved.amountCents !== transaction.amountCents || saved.occurredOn !== transaction.occurredOn ||
@@ -172,9 +172,9 @@ export function createApplication(
      * @param month Mês em YYYY-MM. O padrão é o mês atual em São Paulo.
      * @returns Totais, agrupamentos e despesas no formato mensal original.
      */
-    dashboard(userId: string, month = dateInSaoPaulo(clock()).slice(0, 7)): Dashboard {
+    async dashboard(userId: string, month = dateInSaoPaulo(clock()).slice(0, 7)): Promise<Dashboard> {
       const bounds = periodBounds('month', `${month}-01`);
-      const transactions = db.listTransactions(userId, bounds).filter((entry) => entry.movementType === 'expense');
+      const transactions = (await db.listTransactions(userId, bounds)).filter((entry) => entry.movementType === 'expense');
       const summary = summarizePeriod('month', bounds, transactions);
       return {
         month,
@@ -195,10 +195,10 @@ export function createApplication(
      * @returns Totais completos e visualizações restritas ao filtro.
      * @throws {ApplicationError} Se a categoria informada não existir.
      */
-    periodSummary(userId: string, period: Period, date: string, categoryId?: string): PeriodSummary {
-      if (categoryId && !db.findCategory(categoryId)) throw new ApplicationError('invalid_category');
+    async periodSummary(userId: string, period: Period, date: string, categoryId?: string): Promise<PeriodSummary> {
+      if (categoryId && !await db.findCategory(categoryId)) throw new ApplicationError('invalid_category');
       const bounds = periodBounds(period, date);
-      return summarizePeriod(period, bounds, db.listTransactions(userId, bounds), categoryId);
+      return summarizePeriod(period, bounds, await db.listTransactions(userId, bounds), categoryId);
     },
   };
 }

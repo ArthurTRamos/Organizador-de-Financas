@@ -7,7 +7,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { dateInSaoPaulo } from '../shared/contracts.js';
 import { adjacentPeriod, periodBounds, periodBuckets } from '../shared/periods.js';
-import { formatMoney, readMoney } from '../web/src/format.js';
+import { formatMoney, periodSelectionDate, readMoney } from '../web/src/format.js';
+
+test('a seleção direta aceita meses, anos e dias civis válidos', () => {
+  const fields = { date: '2024-02-29', year: '2025', month: '12' };
+  assert.equal(periodSelectionDate('month', fields), '2025-12-01');
+  assert.equal(periodSelectionDate('year', { ...fields, year: '1' }), '0001-01-01');
+  assert.equal(periodSelectionDate('week', fields), '2024-02-29');
+  assert.equal(periodSelectionDate('day', { ...fields, date: '2025-02-29' }), undefined);
+  assert.equal(periodSelectionDate('year', { ...fields, year: '0' }), undefined);
+  assert.equal(periodSelectionDate('month', { ...fields, month: '13' }), undefined);
+});
 
 test('valores em reais mantêm os centavos na entrada e na exibição', () => {
   assert.equal(readMoney('1.234,05'), 123405);

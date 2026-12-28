@@ -1,6 +1,6 @@
 /**
  * Propósito: Verifica cadastro, sessão, lançamentos, resumos e atualização do banco.
- * Fluxo: Na integração, o Playwright chama o Express com os casos de uso e o SQLite reais.
+ * Fluxo: Na integração, o Playwright chama Express, os casos de uso, Prisma e SQLite reais.
  */
 
 import assert from 'node:assert/strict';
@@ -17,6 +17,7 @@ import { createApplication, SESSION_SECONDS } from '../server/application.js';
 import { createHttpApp } from '../server/http.js';
 import { createAccessTokens, createPasswords } from '../server/security.js';
 import { openSqlite } from '../server/sqlite.js';
+import { MAX_AMOUNT_CENTS } from '../shared/contracts.js';
 import type { PeriodSummary, TransactionCategory } from '../shared/contracts.js';
 
 const test = baseTest.extend<{
@@ -32,10 +33,10 @@ const test = baseTest.extend<{
   localApi: async ({}, use) => {
     const directory = mkdtempSync(join(tmpdir(), 'clara-test-'));
     const dbPath = join(directory, 'test.sqlite');
-    let db: ReturnType<typeof openSqlite> | undefined;
+    let db: Awaited<ReturnType<typeof openSqlite>> | undefined;
     let server: Server | undefined;
     try {
-      db = openSqlite(dbPath);
+      db = await openSqlite(dbPath);
       const signingKey = randomBytes(32);
       const tokens = createAccessTokens(signingKey);
       const origin = 'https://clara.test';
@@ -55,7 +56,7 @@ const test = baseTest.extend<{
     } finally {
       const runningServer = server;
       if (runningServer?.listening) await new Promise<void>((resolve) => runningServer.close(() => resolve()));
-      db?.close();
+      await db?.close();
       rmSync(directory, { recursive: true, force: true });
     }
   },
@@ -209,6 +210,19 @@ test('cadastro, JWT, lançamentos, filtros de período e persistência', async (
   assert.equal((await get('/dashboard?period=day&date=2026-02-29', cookie)).status(), 400);
   assert.equal((await get('/dashboard?period=semester&date=2026-12-01', cookie)).status(), 400);
 
+  const concurrentKey = randomBytes(16).toString('hex');
+  const largeExpense = { ...expense, amountCents: MAX_AMOUNT_CENTS, occurredOn: '2028-12-31' };
+  const simultaneous = await Promise.all([
+    post('/transactions', largeExpense, cookie, origin, concurrentKey),
+    post('/transactions', largeExpense, cookie, origin, concurrentKey),
+  ]);
+  assert.deepEqual(simultaneous.map((result) => result.status()), [201, 201]);
+  assert.deepEqual(await simultaneous[0].json(), await simultaneous[1].json());
+  const preciseSummary: PeriodSummary = await (await get('/dashboard?period=day&date=2028-12-31', cookie)).json();
+  assert.equal(preciseSummary.totals.expenseCents, String(MAX_AMOUNT_CENTS));
+  assert.equal(preciseSummary.transactions.length, 1);
+  assert.equal(preciseSummary.transactions[0].amountCents, MAX_AMOUNT_CENTS);
+
   const sqlite = new DatabaseSync(dbPath);
   try {
     const account = sqlite.prepare('SELECT id, name FROM accounts WHERE user_id = ?').get(user.id)!;
@@ -216,6 +230,21 @@ test('cadastro, JWT, lançamentos, filtros de período e persistência', async (
     assert.equal(sqlite.prepare('SELECT account_id FROM transactions WHERE id = ?').get(created.id)?.account_id, account.id);
     assert.match(String(sqlite.prepare('SELECT password_hash FROM users WHERE id = ?').get(user.id)?.password_hash), /^\$argon2id\$/);
     const otherAccount = sqlite.prepare('SELECT id FROM accounts WHERE user_id != ?').get(user.id)!;
+    assert.throws(() => sqlite.prepare(
+      "INSERT INTO accounts (id, user_id, name, is_default) VALUES ('another', ?, 'Outra conta', 1)",
+    ).run(user.id), /UNIQUE constraint/);
+    assert.throws(() => sqlite.prepare(
+      "INSERT INTO transactions (id, user_id, account_id, category_id, movement_type, amount_cents, occurred_on) VALUES ('wrong-kind', ?, ?, 'salario', 'expense', 1, '2026-12-31')",
+    ).run(user.id, account.id), /FOREIGN KEY constraint/);
+    assert.throws(() => sqlite.prepare(
+      "INSERT INTO transactions (id, user_id, account_id, category_id, movement_type, amount_cents, occurred_on) VALUES ('invalid-amount', ?, ?, 'outros', 'expense', 0, '2026-12-31')",
+    ).run(user.id, account.id), /CHECK constraint/);
+    assert.throws(() => sqlite.prepare(
+      "INSERT INTO transactions (id, user_id, account_id, category_id, movement_type, amount_cents, occurred_on) VALUES ('fractional-amount', ?, ?, 'outros', 'expense', 1.5, '2026-12-31')",
+    ).run(user.id, account.id), /CHECK constraint/);
+    assert.throws(() => sqlite.prepare(
+      "INSERT INTO sessions VALUES ('invalid-session', ?, 1.5)",
+    ).run(user.id), /CHECK constraint/);
     const insert = sqlite.prepare(`
       INSERT INTO transactions (id, user_id, account_id, category_id, movement_type, amount_cents, occurred_on)
       VALUES ('external', ?, ?, 'outros', 'expense', 25, '2026-12-31')
@@ -224,12 +253,17 @@ test('cadastro, JWT, lançamentos, filtros de período e persistência', async (
   } finally {
     sqlite.close();
   }
-  const reopened = openSqlite(dbPath);
+  const reopened = await openSqlite(dbPath);
   try {
-    assert.equal(reopened.listTransactions(user.id, { startDate: '2026-12-01', endDate: '2026-12-31' }).length, 3);
-    assert.equal(reopened.listCategories().length, 12);
+    assert.equal((await reopened.listTransactions(user.id, { startDate: '2026-12-01', endDate: '2026-12-31' })).length, 3);
+    assert.equal((await reopened.listCategories()).length, 12);
+    const otherUser = await second.response.json();
+    const otherAccountId = await reopened.findDefaultAccountId(otherUser.id);
+    assert(otherAccountId);
+    await assert.rejects(reopened.saveTransaction(user.id, otherAccountId, { ...created, id: 'foreign-account' }, null),
+      { code: 'P2003' });
   } finally {
-    reopened.close();
+    await reopened.close();
   }
 
   assert.equal((await post('/auth/logout', {}, cookie)).status(), 204);
@@ -238,37 +272,57 @@ test('cadastro, JWT, lançamentos, filtros de período e persistência', async (
   assert.equal((await get('/auth/me', second.cookie)).status(), 401);
 });
 
-test('migration de entradas preserva despesas de um banco na versão anterior', () => {
-  const directory = mkdtempSync(join(tmpdir(), 'clara-migration-'));
-  const dbPath = join(directory, 'legacy.sqlite');
-  try {
-    const legacy = new DatabaseSync(dbPath);
+for (const version of [1, 2]) {
+  test(`adoção Prisma da versão ${version} mantém usuários, sessões e lançamentos`, async () => {
+    const directory = mkdtempSync(join(tmpdir(), 'clara migration-'));
+    const dbPath = join(directory, 'legacy.sqlite');
     try {
-      legacy.exec(readFileSync(new URL('../server/migrations/001-initial.sql', import.meta.url), 'utf8'));
-      legacy.exec(`
-        CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY) STRICT;
-        INSERT INTO schema_migrations VALUES (1);
-        INSERT INTO users VALUES ('ana', 'Ana', 'ana@example.test', 'hash');
-        INSERT INTO accounts (id, user_id, name, is_default) VALUES ('conta', 'ana', 'Conta principal', 1);
-        INSERT INTO transactions (id, user_id, account_id, category_id, movement_type, amount_cents, occurred_on)
-        VALUES ('despesa-1', 'ana', 'conta', 'outros', 'expense', 12000, '2026-12-01');
-      `);
-    } finally {
-      legacy.close();
-    }
-    for (let reopening = 0; reopening < 2; reopening += 1) {
-      const db = openSqlite(dbPath);
+      const legacy = new DatabaseSync(dbPath);
       try {
-        assert.equal(db.listCategories().length, 12);
-        assert.equal(db.findCategory('outros')?.kind, 'expense');
-        assert.equal(db.findCategory('outros-entrada')?.kind, 'income');
-        const [expense] = db.listTransactions('ana', { startDate: '2026-12-01', endDate: '2026-12-31' });
-        assert.deepEqual([expense.id, expense.amountCents, expense.movementType], ['despesa-1', 12000, 'expense']);
+        legacy.exec(readFileSync(new URL('./fixtures/legacy-001.sql', import.meta.url), 'utf8'));
+        legacy.exec(`
+          CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY) STRICT;
+          INSERT INTO schema_migrations VALUES (1);
+          INSERT INTO users VALUES ('ana', 'Ana', 'ana@example.test', 'hash');
+          INSERT INTO accounts (id, user_id, name, is_default) VALUES ('conta', 'ana', 'Conta principal', 1);
+          INSERT INTO sessions VALUES ('session-1', 'ana', 4000000000);
+          INSERT INTO transactions (id, user_id, account_id, category_id, movement_type, amount_cents, occurred_on)
+          VALUES ('despesa-1', 'ana', 'conta', 'outros', 'expense', 12000, '2026-12-01'),
+                 ('entrada-1', 'ana', 'conta', 'salario', 'income', 99999999999999, '2026-12-02');
+        `);
+        if (version === 2) {
+          legacy.exec(readFileSync(new URL('./fixtures/legacy-002.sql', import.meta.url), 'utf8'));
+          legacy.exec('INSERT INTO schema_migrations VALUES (2)');
+        }
       } finally {
-        db.close();
+        legacy.close();
       }
+
+      for (let reopening = 0; reopening < 2; reopening += 1) {
+        const db = await openSqlite(dbPath);
+        try {
+          assert.equal((await db.listCategories()).length, 12);
+          assert.equal((await db.findCategory('outros'))?.kind, 'expense');
+          assert.equal((await db.findCategory('outros-entrada'))?.kind, 'income');
+          assert.equal((await db.findSessionUser('session-1', 'ana', 3999999999))?.email, 'ana@example.test');
+          assert.equal(await db.findSessionUser('session-1', 'ana', 4000000000), undefined);
+          const [income, expense] = await db.listTransactions('ana', { startDate: '2026-12-01', endDate: '2026-12-31' });
+          assert.deepEqual([expense.id, expense.amountCents, expense.movementType], ['despesa-1', 12000, 'expense']);
+          assert.deepEqual([income.id, income.amountCents, income.movementType], ['entrada-1', MAX_AMOUNT_CENTS, 'income']);
+        } finally {
+          await db.close();
+        }
+      }
+      const migrated = new DatabaseSync(dbPath, { readOnly: true });
+      try {
+        const history = migrated.prepare('SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL ORDER BY migration_name').all();
+        assert.deepEqual(history.map(({ migration_name }) => migration_name),
+          ['001_initial', '002_income_categories', '003_align_prisma_types']);
+      } finally {
+        migrated.close();
+      }
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
     }
-  } finally {
-    rmSync(directory, { recursive: true, force: true });
-  }
-});
+  });
+}
