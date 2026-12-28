@@ -59,12 +59,75 @@ export interface MovementTotals {
   expenseCents: string;
 }
 
+export interface CashFlow {
+  contributionCents: string;
+  redemptionCents: string;
+  netCashChangeCents: string;
+}
+
 export interface PeriodSummary extends DateRange {
   period: Period;
   totals: MovementTotals;
+  cashFlow: CashFlow;
   byCategory: Array<TransactionCategory & { totalCents: string }>;
   byPeriod: Array<DateRange & MovementTotals>;
   transactions: Transaction[];
+}
+
+export const INVESTMENT_MOVEMENT_TYPES = ['contribution', 'redemption'] as const;
+export type InvestmentMovementType = typeof INVESTMENT_MOVEMENT_TYPES[number];
+
+export interface NewInvestmentValuation {
+  valuedOn: string;
+  amountCents: number;
+}
+
+export interface InvestmentValuation extends NewInvestmentValuation {
+  id: string;
+}
+
+export interface NewInvestment {
+  name: string;
+  institution: string;
+  kind: string;
+  initialValuation?: NewInvestmentValuation;
+}
+
+export interface Investment {
+  id: string;
+  name: string;
+  institution: string;
+  kind: string;
+}
+
+export interface NewInvestmentMovement {
+  kind: InvestmentMovementType;
+  amountCents: number;
+  occurredOn: string;
+  description?: string | null;
+}
+
+export interface InvestmentMovement extends NewInvestmentMovement {
+  id: string;
+  description: string | null;
+}
+
+export interface InvestmentReturn {
+  fromDate: string;
+  toDate: string;
+  amountCents: string;
+}
+
+export interface InvestmentPortfolio extends DateRange {
+  cashFlow: CashFlow;
+  reportedValueCents: string;
+  investments: Array<Investment & { latestValuation: InvestmentValuation | null }>;
+}
+
+export interface InvestmentDetails extends Investment {
+  movements: InvestmentMovement[];
+  valuations: InvestmentValuation[];
+  reportedReturn: InvestmentReturn | null;
 }
 
 // Contrato do painel mensal de despesas para chamadas anteriores ao seletor de períodos.

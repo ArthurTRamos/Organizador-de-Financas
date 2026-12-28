@@ -8,8 +8,8 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
 import { PrismaClient, Prisma } from './generated/prisma/client.js';
-import type { Transaction } from '../shared/contracts.js';
-import type { Persistence } from './application.js';
+import type { Investment, InvestmentMovement, InvestmentValuation, Transaction } from '../shared/contracts.js';
+import { ApplicationError, type Persistence } from './application.js';
 import { migrateDatabase } from './migrate.js';
 
 type TransactionWithCategory = Prisma.TransactionGetPayload<{ include: { category: true } }>;
@@ -37,8 +37,28 @@ function toTransaction(row: TransactionWithCategory): Transaction {
  * @returns true para o código de restrição única.
  */
 function isUniqueConflict(error: unknown) {
-  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === 'P2002';
+  return isPrismaError(error, 'P2002');
 }
+
+function isPrismaError(error: unknown, code: string) {
+  return error instanceof Prisma.PrismaClientKnownRequestError && error.code === code;
+}
+
+function toInvestment({ id, name, institution, kind }: Investment): Investment {
+  return { id, name, institution, kind };
+}
+
+function toValuation({ id, valuedOn, amountCents }: Omit<InvestmentValuation, 'amountCents'> & { amountCents: bigint }): InvestmentValuation {
+  return { id, valuedOn, amountCents: Number(amountCents) };
+}
+
+function toInvestmentMovement(
+  { id, kind, occurredOn, amountCents, description }: Omit<InvestmentMovement, 'amountCents'> & { amountCents: bigint },
+): InvestmentMovement {
+  return { id, kind, occurredOn, amountCents: Number(amountCents), description };
+}
+
+const latestValuation = { orderBy: { valuedOn: 'desc' }, take: 1 } as const;
 
 /**
  * Prepara o esquema e abre um cliente Prisma para o SQLite.
@@ -61,6 +81,12 @@ export async function openSqlite(path: string): Promise<Persistence & { close():
     if (temporary) rmSync(temporary, { recursive: true, force: true });
     throw error;
   }
+
+  const periodTransactions = (userId: string, startDate: string, endDate: string) => client.transaction.findMany({
+    where: { userId, occurredOn: { gte: startDate, lte: endDate } },
+    orderBy: [{ occurredOn: 'desc' }, { id: 'desc' }],
+    include: { category: true },
+  });
 
   return {
     async close() {
@@ -148,12 +174,117 @@ export async function openSqlite(path: string): Promise<Persistence & { close():
       }
     },
     async listTransactions(userId, { startDate, endDate }) {
-      const rows = await client.transaction.findMany({
-        where: { userId, occurredOn: { gte: startDate, lte: endDate } },
-        orderBy: [{ occurredOn: 'desc' }, { id: 'desc' }],
-        include: { category: true },
+      return (await periodTransactions(userId, startDate, endDate)).map(toTransaction);
+    },
+    async readPeriodActivity(userId, { startDate, endDate }) {
+      const [transactions, movements] = await client.$transaction([
+        periodTransactions(userId, startDate, endDate),
+        client.investmentMovement.findMany({
+          where: { userId, deleted: false, occurredOn: { gte: startDate, lte: endDate } },
+          select: { kind: true, amountCents: true },
+        }),
+      ]);
+      return {
+        transactions: transactions.map(toTransaction),
+        investmentMovements: movements.map(({ kind, amountCents }) => ({ kind, amountCents: Number(amountCents) })),
+      };
+    },
+    async findInvestment(userId, id) {
+      const investment = await client.investment.findUnique({ where: { userId_id: { userId, id } } });
+      return investment ? toInvestment(investment) : undefined;
+    },
+    async listInvestments(userId) {
+      const investments = await client.investment.findMany({
+        where: { userId },
+        orderBy: [{ name: 'asc' }, { id: 'asc' }],
+        include: { valuations: latestValuation },
       });
-      return rows.map(toTransaction);
+      return investments.map((investment) => ({
+        ...toInvestment(investment),
+        latestValuation: investment.valuations[0] ? toValuation(investment.valuations[0]) : null,
+      }));
+    },
+    async getInvestmentHistory(userId, id) {
+      const investment = await client.investment.findUnique({
+        where: { userId_id: { userId, id } },
+        include: {
+          valuations: { orderBy: { valuedOn: 'desc' } },
+          movements: { where: { deleted: false }, orderBy: [{ occurredOn: 'desc' }, { id: 'desc' }] },
+        },
+      });
+      if (!investment) return undefined;
+      return {
+        ...toInvestment(investment),
+        movements: investment.movements.map(toInvestmentMovement),
+        valuations: investment.valuations.map(toValuation),
+      };
+    },
+    async saveInvestment(userId, investment, initialValuation) {
+      const saved = await client.investment.create({
+        data: {
+          ...investment, userId,
+          valuations: initialValuation && { create: { ...initialValuation, amountCents: BigInt(initialValuation.amountCents) } },
+        },
+        include: { valuations: latestValuation },
+      });
+      return { ...toInvestment(saved), latestValuation: saved.valuations[0] ? toValuation(saved.valuations[0]) : null };
+    },
+    async saveInvestmentMovement(userId, investmentId, accountId, movement, requestId, requestPayload) {
+      const select = { id: true, requestPayload: true } as const;
+      try {
+        return await client.investmentMovement.create({
+          data: { ...movement, userId, investmentId, accountId, requestId, requestPayload, amountCents: BigInt(movement.amountCents) },
+          select,
+        });
+      } catch (error) {
+        if (!isUniqueConflict(error)) throw error;
+        const original = await client.investmentMovement.findUnique({
+          where: { userId_requestId: { userId, requestId } }, select,
+        });
+        if (!original) throw error;
+        return original;
+      }
+    },
+    async updateInvestmentMovement(userId, investmentId, id, input) {
+      try {
+        const movement = await client.investmentMovement.update({
+          where: { id, userId, investmentId, deleted: false },
+          data: { ...input, amountCents: BigInt(input.amountCents), description: input.description || null },
+        });
+        return toInvestmentMovement(movement);
+      } catch (error) {
+        if (!isPrismaError(error, 'P2025')) throw error;
+      }
+    },
+    async deleteInvestmentMovement(userId, investmentId, id) {
+      const { count } = await client.investmentMovement.updateMany({
+        where: { id, userId, investmentId, deleted: false }, data: { deleted: true },
+      });
+      return count > 0;
+    },
+    async saveInvestmentValuation(userId, investmentId, valuation) {
+      try {
+        return toValuation(await client.investmentValuation.create({
+          data: { ...valuation, userId, investmentId, amountCents: BigInt(valuation.amountCents) },
+        }));
+      } catch (error) {
+        if (isUniqueConflict(error)) throw new ApplicationError('valuation_date_conflict');
+        throw error;
+      }
+    },
+    async updateInvestmentValuation(userId, investmentId, id, input) {
+      try {
+        return toValuation(await client.investmentValuation.update({
+          where: { id, userId, investmentId }, data: { ...input, amountCents: BigInt(input.amountCents) },
+        }));
+      } catch (error) {
+        if (isUniqueConflict(error)) throw new ApplicationError('valuation_date_conflict');
+        if (!isPrismaError(error, 'P2025')) throw error;
+      }
+    },
+    async deleteInvestmentValuation(userId, investmentId, id) {
+      const { count } = await client.investmentValuation.deleteMany({ where: { id, userId, investmentId } });
+      return count > 0;
     },
   };
 }

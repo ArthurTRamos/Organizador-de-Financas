@@ -30,22 +30,24 @@ const shortMonthFormat = new Intl.DateTimeFormat('pt-BR', { month: 'short', time
 
 /**
  * Formata centavos em reais sem perder precisão em totais grandes.
- * @param cents Quantidade inteira e não negativa de centavos, como número ou string decimal.
+ * @param cents Quantidade inteira de centavos, como número ou string decimal.
  * @returns Valor exibível no formato monetário pt-BR.
  */
 export function formatMoney(cents: string | number) {
   const value = BigInt(cents);
-  const reais = value / 100n;
-  const fraction = String(value % 100n).padStart(2, '0');
-  return brl.formatToParts(reais).map((part) => part.type === 'fraction' ? fraction : part.value).join('');
+  const magnitude = value < 0n ? -value : value;
+  const fraction = String(magnitude % 100n).padStart(2, '0');
+  const money = brl.formatToParts(magnitude / 100n).map((part) => part.type === 'fraction' ? fraction : part.value).join('');
+  return value < 0n ? `−${money}` : money;
 }
 
 /**
  * Converte a entrada de valores em reais no inteiro esperado pela API.
- * @param value Valor positivo sem símbolo monetário, com até duas casas decimais.
+ * @param value Valor sem símbolo monetário, com até duas casas decimais.
+ * @param allowZero Permite zero ao informar uma posição de investimento.
  * @returns Centavos inteiros ou undefined se o valor for inválido ou exceder o limite.
  */
-export function readMoney(value: string): number | undefined {
+export function readMoney(value: string, allowZero = false): number | undefined {
   const normalized = value.trim();
   const ptBr = /^(\d+|\d{1,3}(?:\.\d{3})+)(?:,(\d{1,2}))?$/.exec(normalized);
   const decimalPoint = ptBr ? null : /^(\d+)\.(\d{1,2})$/.exec(normalized);
@@ -55,7 +57,7 @@ export function readMoney(value: string): number | undefined {
   const whole = match[1].replaceAll('.', '');
   const digits = whole + (match[2] ?? '').padEnd(2, '0');
   const cents = Number(digits);
-  return cents > 0 && cents <= MAX_AMOUNT_CENTS ? cents : undefined;
+  return cents >= (allowZero ? 0 : 1) && cents <= MAX_AMOUNT_CENTS ? cents : undefined;
 }
 
 /**
@@ -71,6 +73,7 @@ const formatMonth = (month: string) => monthFormat.format(new Date(`${month}-01T
  * @returns Dia e mês abreviado em português, sem ajuste de fuso.
  */
 export const formatDay = (date: string) => dayFormat.format(new Date(`${date}T00:00:00Z`));
+export const formatCivilDate = (date: string) => civilDateFormat.format(new Date(`${date}T00:00:00Z`));
 
 /**
  * Formata o intervalo que aparece no seletor de períodos.

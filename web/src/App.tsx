@@ -4,10 +4,12 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { Link, Navigate, Route, Routes, useNavigate } from 'react-router';
-import type { User } from '../../shared/contracts.js';
+import { Link, Navigate, Outlet, Route, Routes, useNavigate } from 'react-router';
+import { dateInSaoPaulo, type Period, type User } from '../../shared/contracts.js';
+import { AppHeader } from './AppHeader.js';
 import { AuthScreen, Brand } from './AuthScreen.js';
 import { DashboardScreen } from './DashboardScreen.js';
+import { InvestmentDetailsScreen, InvestmentsScreen } from './InvestmentsScreen.js';
 import { isUnauthorized, messageFor, request } from './api.js';
 
 /**
@@ -18,6 +20,8 @@ export function App() {
   const [user, setUser] = useState<User | null>();
   const [loadError, setLoadError] = useState('');
   const [retry, setRetry] = useState(0);
+  const [period, setPeriod] = useState<Period>('month');
+  const [date, setDate] = useState(dateInSaoPaulo);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -34,6 +38,8 @@ export function App() {
 
   const endSession = useCallback(() => {
     setUser(null);
+    setPeriod('month');
+    setDate(dateInSaoPaulo());
     navigate('/entrar', { replace: true });
   }, [navigate]);
 
@@ -55,6 +61,7 @@ export function App() {
   }
 
   const destination = user ? '/visao-geral' : '/entrar';
+  const periodSelection = { period, date, onPeriodChange: setPeriod, onDateChange: setDate };
   return (
     <Routes>
       <Route path="/" element={<Navigate to={destination} replace />} />
@@ -64,9 +71,13 @@ export function App() {
       <Route path="/entrar" element={user ? <Navigate to={destination} replace /> : (
         <AuthScreen key="login" mode="login" onLogin={setUser} />
       )} />
-      <Route path="/visao-geral" element={user ? (
-        <DashboardScreen user={user} onSessionEnd={endSession} />
-      ) : <Navigate to="/entrar" replace />} />
+      <Route element={user ? (
+        <><AppHeader user={user} onSessionEnd={endSession} /><Outlet /></>
+      ) : <Navigate to="/entrar" replace />}>
+        <Route path="/visao-geral" element={<DashboardScreen {...periodSelection} onSessionEnd={endSession} />} />
+        <Route path="/investimentos" element={<InvestmentsScreen {...periodSelection} onSessionEnd={endSession} />} />
+        <Route path="/investimentos/:investmentId" element={<InvestmentDetailsScreen onSessionEnd={endSession} />} />
+      </Route>
       <Route path="*" element={(
         <main className="initial-screen">
           <Brand />

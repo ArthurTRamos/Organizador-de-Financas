@@ -26,8 +26,10 @@ test('valores em reais mantêm os centavos na entrada e na exibição', () => {
   assert.equal(readMoney('0,01'), 1);
   assert.equal(readMoney('1,005'), undefined);
   assert.equal(readMoney('0,00'), undefined);
+  assert.equal(readMoney('0,00', true), 0);
   assert.equal(readMoney('1.000.000.000.000,00'), undefined);
   assert.equal(formatMoney('9999999999999999999'), 'R$\u00a099.999.999.999.999.999,99');
+  assert.equal(formatMoney('-1'), '−R$\u00a00,01');
 });
 
 test('o mês avança e retrocede na virada do ano', () => {

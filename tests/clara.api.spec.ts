@@ -18,7 +18,7 @@ import { createHttpApp } from '../server/http.js';
 import { createAccessTokens, createPasswords } from '../server/security.js';
 import { openSqlite } from '../server/sqlite.js';
 import { MAX_AMOUNT_CENTS } from '../shared/contracts.js';
-import type { PeriodSummary, TransactionCategory } from '../shared/contracts.js';
+import type { InvestmentDetails, InvestmentMovement, InvestmentPortfolio, PeriodSummary, TransactionCategory } from '../shared/contracts.js';
 
 const test = baseTest.extend<{
   localApi: {
@@ -272,6 +272,107 @@ test('cadastro, JWT, lançamentos, filtros de período e persistência', async (
   assert.equal((await get('/auth/me', second.cookie)).status(), 401);
 });
 
+test('investimentos manuais isolam usuários e recalculam caixa e rendimento após correções', async ({ request, localApi }) => {
+  const { baseURL, origin } = localApi;
+  const query = '?period=month&date=2026-11-20';
+  const password = 'uma senha de teste longa';
+  async function send(method: string, path: string, cookie?: string, data?: object, key?: string) {
+    return request.fetch(baseURL + path, {
+      method, data,
+      headers: { Origin: origin, ...(cookie && { Cookie: cookie }), ...(key && { 'Idempotency-Key': key }) },
+    });
+  }
+  async function session(email: string) {
+    assert.equal((await send('POST', '/auth/register', undefined, { name: 'Pessoa', email, password })).status(), 201);
+    const response = await send('POST', '/auth/login', undefined, { email, password });
+    assert.equal(response.status(), 200);
+    return response.headers()['set-cookie'].split(';')[0];
+  }
+
+  assert.equal((await send('GET', '/investments' + query)).status(), 401);
+  const owner = await session('owner@example.test');
+  const visitor = await session('visitor@example.test');
+  const investment = { name: 'CDB de teste', institution: 'Banco X', kind: 'CDB' };
+  const position = { valuedOn: '2026-11-30', amountCents: 111000 };
+  const created = await send('POST', '/investments', owner, {
+    ...investment, initialValuation: { valuedOn: '2026-10-31', amountCents: 100000 },
+  });
+  assert.equal(created.status(), 201);
+  const { id } = await created.json();
+  const path = '/investments/' + id;
+  assert.equal((await send('GET', path, visitor)).status(), 404);
+  assert.equal((await send('POST', path + '/valuations', visitor, position)).status(), 404);
+  assert.equal((await send('POST', path + '/valuations', owner, { ...position, valuedOn: '2026-12-01' })).status(), 422);
+  const valuationResponse = await send('POST', path + '/valuations', owner, position);
+  assert.equal(valuationResponse.status(), 201);
+  const valuationId = (await valuationResponse.json()).id;
+  assert.equal((await send('POST', path + '/valuations', owner, position)).status(), 409);
+  assert.equal((await send('PATCH', path + '/valuations/' + valuationId, owner, {
+    ...position, valuedOn: '2026-10-31',
+  })).status(), 409);
+
+  for (const [movementType, amountCents, categoryId] of [
+    ['income', 250000, 'salario'], ['expense', 12000, 'alimentacao'],
+  ]) {
+    assert.equal((await send('POST', '/transactions', owner, {
+      movementType, amountCents, categoryId, occurredOn: '2026-11-12',
+    })).status(), 201);
+  }
+
+  const contribution = { kind: 'contribution', amountCents: 20000, occurredOn: '2026-11-08' };
+  const contributionKey = 'a'.repeat(32);
+  assert.equal((await send('POST', path + '/movements', owner, contribution)).status(), 400);
+  assert.equal((await send('POST', path + '/movements', visitor, contribution, contributionKey)).status(), 404);
+  const simultaneous = await Promise.all([
+    send('POST', path + '/movements', owner, contribution, contributionKey),
+    send('POST', path + '/movements', owner, contribution, contributionKey),
+  ]);
+  assert.deepEqual(simultaneous.map((response) => response.status()), [201, 201]);
+  const [original, replay]: InvestmentMovement[] = await Promise.all(simultaneous.map((response) => response.json()));
+  assert.deepEqual(original, replay);
+  assert.equal((await send('POST', path + '/movements', owner, { ...contribution, amountCents: 1 }, contributionKey)).status(), 409);
+  assert.equal((await send('POST', path + '/movements', owner, {
+    kind: 'redemption', amountCents: 10000, occurredOn: '2026-11-30',
+  }, 'b'.repeat(32))).status(), 201);
+
+  const dashboard: PeriodSummary = await (await send('GET', '/dashboard' + query + '&categoryId=salario', owner)).json();
+  assert.deepEqual(dashboard.totals, { incomeCents: '250000', expenseCents: '12000' });
+  assert.equal(dashboard.transactions.length, 1);
+  assert.deepEqual(dashboard.cashFlow, { contributionCents: '20000', redemptionCents: '10000', netCashChangeCents: '228000' });
+  const legacyDashboard = await (await send('GET', '/dashboard?month=2026-11', owner)).json();
+  assert.equal(legacyDashboard.totalCents, '12000');
+  assert.equal(legacyDashboard.cashFlow, undefined);
+  const portfolio: InvestmentPortfolio = await (await send('GET', '/investments' + query, owner)).json();
+  assert.deepEqual(portfolio.cashFlow, dashboard.cashFlow);
+  assert.equal(portfolio.reportedValueCents, '111000');
+  assert.equal(portfolio.investments[0].latestValuation?.valuedOn, position.valuedOn);
+  const otherPortfolio: InvestmentPortfolio = await (await send('GET', '/investments' + query, visitor)).json();
+  assert.deepEqual(otherPortfolio.investments, []);
+  assert.equal(otherPortfolio.cashFlow.netCashChangeCents, '0');
+  const history: InvestmentDetails = await (await send('GET', path, owner)).json();
+  assert.equal(history.movements.length, 2);
+  assert.deepEqual(history.reportedReturn, { fromDate: '2026-10-31', toDate: '2026-11-30', amountCents: '1000' });
+
+  const movementPath = path + '/movements/' + original.id;
+  assert.equal((await send('DELETE', movementPath, visitor)).status(), 404);
+  assert.equal((await send('PATCH', movementPath, owner, { ...contribution, amountCents: 30000 })).status(), 200);
+  const retried = await send('POST', path + '/movements', owner, contribution, contributionKey);
+  assert.deepEqual(await retried.json(), original);
+  assert.equal((await (await send('GET', '/dashboard' + query, owner)).json()).cashFlow.contributionCents, '30000');
+  assert.equal((await send('DELETE', movementPath, owner)).status(), 204);
+  assert.equal((await send('POST', path + '/movements', owner, contribution, contributionKey)).status(), 201);
+  assert.equal((await (await send('GET', '/dashboard' + query, owner)).json()).cashFlow.contributionCents, '0');
+
+  const valuationPath = path + '/valuations/' + valuationId;
+  assert.equal((await send('PATCH', valuationPath, visitor, position)).status(), 404);
+  assert.equal((await send('PATCH', valuationPath, owner, { ...position, amountCents: 0 })).status(), 200);
+  const closed: InvestmentDetails = await (await send('GET', path, owner)).json();
+  assert.equal(closed.valuations[0].amountCents, 0);
+  assert.equal(closed.reportedReturn?.amountCents, '-90000');
+  assert.equal((await send('DELETE', valuationPath, owner)).status(), 204);
+  assert.equal((await (await send('GET', path, owner)).json()).reportedReturn, null);
+});
+
 for (const version of [1, 2]) {
   test(`adoção Prisma da versão ${version} mantém usuários, sessões e lançamentos`, async () => {
     const directory = mkdtempSync(join(tmpdir(), 'clara migration-'));
@@ -309,6 +410,7 @@ for (const version of [1, 2]) {
           const [income, expense] = await db.listTransactions('ana', { startDate: '2026-12-01', endDate: '2026-12-31' });
           assert.deepEqual([expense.id, expense.amountCents, expense.movementType], ['despesa-1', 12000, 'expense']);
           assert.deepEqual([income.id, income.amountCents, income.movementType], ['entrada-1', MAX_AMOUNT_CENTS, 'income']);
+          assert.deepEqual(await db.listInvestments('ana'), []);
         } finally {
           await db.close();
         }
@@ -317,7 +419,7 @@ for (const version of [1, 2]) {
       try {
         const history = migrated.prepare('SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL ORDER BY migration_name').all();
         assert.deepEqual(history.map(({ migration_name }) => migration_name),
-          ['001_initial', '002_income_categories', '003_align_prisma_types']);
+          ['001_initial', '002_income_categories', '003_align_prisma_types', '004_manual_investments']);
       } finally {
         migrated.close();
       }

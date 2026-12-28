@@ -7,7 +7,7 @@ import express from 'express';
 import type { CookieOptions, ErrorRequestHandler, Request, RequestHandler } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
-import { MAX_AMOUNT_CENTS, MAX_DESCRIPTION, MIN_PASSWORD, MOVEMENT_TYPES, PERIODS } from '../shared/contracts.js';
+import { INVESTMENT_MOVEMENT_TYPES, MAX_AMOUNT_CENTS, MAX_DESCRIPTION, MIN_PASSWORD, MOVEMENT_TYPES, PERIODS } from '../shared/contracts.js';
 import { ApplicationError, SESSION_SECONDS } from './application.js';
 import type { Application, FailureCode } from './application.js';
 
@@ -39,6 +39,24 @@ const month = z.string().regex(/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/).optional();
 const dashboardQuery = z.strictObject({ period: z.enum(PERIODS), date, categoryId: categoryId.optional() });
 const categoryKind = z.enum([...MOVEMENT_TYPES, 'all']).optional();
 const requestId = z.string().regex(/^[a-f0-9]{32}$/).optional();
+const pathId = z.string();
+const investmentPeriod = dashboardQuery.omit({ categoryId: true });
+const valuationBody = z.strictObject({
+  valuedOn: date,
+  amountCents: z.number().int().min(0).max(MAX_AMOUNT_CENTS),
+});
+const investmentBody = z.strictObject({
+  name: z.string().trim().min(1).max(100),
+  institution: z.string().trim().min(1).max(100),
+  kind: z.string().trim().min(1).max(100),
+  initialValuation: valuationBody.optional(),
+});
+const investmentMovementBody = z.strictObject({
+  kind: z.enum(INVESTMENT_MOVEMENT_TYPES),
+  amountCents: z.number().int().min(1).max(MAX_AMOUNT_CENTS),
+  occurredOn: date,
+  description: z.string().trim().max(MAX_DESCRIPTION).nullable().optional(),
+});
 
 const responses: Record<FailureCode, [number, string]> = {
   email_in_use: [409, 'Já existe uma conta com esse e-mail.'],
@@ -46,6 +64,9 @@ const responses: Record<FailureCode, [number, string]> = {
   unauthorized: [401, 'Entre na sua conta para continuar.'],
   invalid_category: [422, 'Selecione uma categoria válida para a operação.'],
   request_conflict: [409, 'Esta solicitação já foi usada com outros dados.'],
+  investment_not_found: [404, 'Registro de investimento não encontrado.'],
+  valuation_date_conflict: [409, 'Já existe uma posição nesta data. Edite a posição registrada.'],
+  future_investment_date: [422, 'Informe uma data até hoje.'],
   default_account_missing: [500, 'Não foi possível localizar a conta principal.'],
 };
 const invalidInput = 'Confira os dados informados.';
@@ -143,6 +164,58 @@ export function createHttpApp(
     }
     const filters = dashboardQuery.parse(query);
     res.json(await application.periodSummary(res.locals.user.id, filters.period, filters.date, filters.categoryId));
+  });
+
+  api.get('/investments', requireAuth, async (req, res) => {
+    const { period, date } = investmentPeriod.parse(req.query);
+    res.json(await application.investmentPortfolio(res.locals.user.id, period, date));
+  });
+
+  api.post('/investments', requireAuth, async (req, res) => {
+    res.status(201).json(await application.createInvestment(res.locals.user.id, investmentBody.parse(req.body)));
+  });
+
+  api.get('/investments/:investmentId', requireAuth, async (req, res) => {
+    res.json(await application.investmentDetails(res.locals.user.id, pathId.parse(req.params.investmentId)));
+  });
+
+  api.post('/investments/:investmentId/movements', requireAuth, async (req, res) => {
+    const key = requestId.unwrap().parse(req.get('Idempotency-Key'));
+    const movement = await application.createInvestmentMovement(
+      res.locals.user.id, pathId.parse(req.params.investmentId), investmentMovementBody.parse(req.body), key,
+    );
+    res.status(201).json(movement);
+  });
+
+  api.patch('/investments/:investmentId/movements/:id', requireAuth, async (req, res) => {
+    const movement = await application.updateInvestmentMovement(
+      res.locals.user.id, pathId.parse(req.params.investmentId), pathId.parse(req.params.id), investmentMovementBody.parse(req.body),
+    );
+    res.json(movement);
+  });
+
+  api.delete('/investments/:investmentId/movements/:id', requireAuth, async (req, res) => {
+    await application.deleteInvestmentMovement(res.locals.user.id, pathId.parse(req.params.investmentId), pathId.parse(req.params.id));
+    res.status(204).end();
+  });
+
+  api.post('/investments/:investmentId/valuations', requireAuth, async (req, res) => {
+    const valuation = await application.createInvestmentValuation(
+      res.locals.user.id, pathId.parse(req.params.investmentId), valuationBody.parse(req.body),
+    );
+    res.status(201).json(valuation);
+  });
+
+  api.patch('/investments/:investmentId/valuations/:id', requireAuth, async (req, res) => {
+    const valuation = await application.updateInvestmentValuation(
+      res.locals.user.id, pathId.parse(req.params.investmentId), pathId.parse(req.params.id), valuationBody.parse(req.body),
+    );
+    res.json(valuation);
+  });
+
+  api.delete('/investments/:investmentId/valuations/:id', requireAuth, async (req, res) => {
+    await application.deleteInvestmentValuation(res.locals.user.id, pathId.parse(req.params.investmentId), pathId.parse(req.params.id));
+    res.status(204).end();
   });
 
   api.use((_req, res) => res.status(404).json({ code: 'not_found', message: 'Rota não encontrada.' }));

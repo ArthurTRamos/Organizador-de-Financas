@@ -6,10 +6,13 @@
 import { randomUUID } from 'node:crypto';
 import type {
   Dashboard, DateRange, MovementTotals, MovementType, NewTransaction, Period, PeriodSummary,
-  Transaction, TransactionCategory, User,
+  InvestmentDetails, InvestmentMovement, InvestmentPortfolio, NewInvestment, NewInvestmentMovement,
+  NewInvestmentValuation, Transaction, TransactionCategory, User,
 } from '../shared/contracts.js';
 import { dateInSaoPaulo } from '../shared/contracts.js';
 import { periodBounds, periodBuckets } from '../shared/periods.js';
+import { cashFlowFor, reportedReturnFor } from './investments.js';
+import type { InvestmentPersistence } from './investments.js';
 
 export type FailureCode =
   | 'email_in_use'
@@ -17,6 +20,9 @@ export type FailureCode =
   | 'unauthorized'
   | 'invalid_category'
   | 'request_conflict'
+  | 'investment_not_found'
+  | 'valuation_date_conflict'
+  | 'future_investment_date'
   | 'default_account_missing';
 
 export class ApplicationError extends Error {
@@ -26,7 +32,7 @@ export class ApplicationError extends Error {
   }
 }
 
-export interface Persistence {
+export interface Persistence extends InvestmentPersistence {
   createUserWithDefaultAccount(user: User, passwordHash: string, accountId: string): Promise<boolean>;
   findCredentials(email: string): Promise<{ user: User; passwordHash: string } | undefined>;
   createSession(id: string, userId: string, expiresAt: number, now: number): Promise<void>;
@@ -68,6 +74,15 @@ export function createApplication(
   clock = () => new Date(),
 ) {
   const nowInSeconds = () => Math.floor(clock().getTime() / 1000);
+
+  function validateInvestmentDate(date: string) {
+    if (date > dateInSaoPaulo(clock())) throw new ApplicationError('future_investment_date');
+  }
+
+  function requireInvestmentRecord<T>(record: T | undefined): T {
+    if (record === undefined) throw new ApplicationError('investment_not_found');
+    return record;
+  }
 
   /**
    * Confirma a validade do token e a existência de sua sessão no banco.
@@ -198,7 +213,70 @@ export function createApplication(
     async periodSummary(userId: string, period: Period, date: string, categoryId?: string): Promise<PeriodSummary> {
       if (categoryId && !await db.findCategory(categoryId)) throw new ApplicationError('invalid_category');
       const bounds = periodBounds(period, date);
-      return summarizePeriod(period, bounds, await db.listTransactions(userId, bounds), categoryId);
+      const { transactions, investmentMovements } = await db.readPeriodActivity(userId, bounds);
+      const summary = summarizePeriod(period, bounds, transactions, categoryId);
+      return { ...summary, cashFlow: cashFlowFor(summary.totals, investmentMovements) };
+    },
+    async investmentPortfolio(userId: string, period: Period, date: string): Promise<InvestmentPortfolio> {
+      const bounds = periodBounds(period, date);
+      const [investments, activity] = await Promise.all([
+        db.listInvestments(userId),
+        db.readPeriodActivity(userId, bounds),
+      ]);
+      const totals = { income: 0n, expense: 0n };
+      for (const transaction of activity.transactions) {
+        totals[transaction.movementType] += BigInt(transaction.amountCents);
+      }
+      const reportedValue = investments.reduce((sum, investment) => sum + BigInt(investment.latestValuation?.amountCents ?? 0), 0n);
+      return {
+        ...bounds, investments, reportedValueCents: reportedValue.toString(),
+        cashFlow: cashFlowFor(toMovementTotals(totals), activity.investmentMovements),
+      };
+    },
+    async investmentDetails(userId: string, investmentId: string): Promise<InvestmentDetails> {
+      const history = requireInvestmentRecord(await db.getInvestmentHistory(userId, investmentId));
+      return { ...history, reportedReturn: reportedReturnFor(history) };
+    },
+    async createInvestment(userId: string, { initialValuation, ...metadata }: NewInvestment) {
+      if (initialValuation) validateInvestmentDate(initialValuation.valuedOn);
+      return db.saveInvestment(
+        userId,
+        { ...metadata, id: randomUUID() },
+        initialValuation && { ...initialValuation, id: randomUUID() },
+      );
+    },
+    async createInvestmentMovement(userId: string, investmentId: string, input: NewInvestmentMovement, requestId: string) {
+      validateInvestmentDate(input.occurredOn);
+      requireInvestmentRecord(await db.findInvestment(userId, investmentId));
+      const accountId = await db.findDefaultAccountId(userId);
+      if (!accountId) throw new ApplicationError('default_account_missing');
+      const { kind, amountCents, occurredOn } = input;
+      const fields = { kind, amountCents, occurredOn, description: input.description || null };
+      const movement: InvestmentMovement = { ...fields, id: randomUUID() };
+      // Os dados originais permitem repetir o envio mesmo depois de corrigir ou excluir o movimento.
+      const payload = JSON.stringify({ investmentId, ...fields });
+      const saved = await db.saveInvestmentMovement(userId, investmentId, accountId, movement, requestId, payload);
+      if (saved.requestPayload !== payload) throw new ApplicationError('request_conflict');
+      return { ...fields, id: saved.id };
+    },
+    async updateInvestmentMovement(userId: string, investmentId: string, id: string, input: NewInvestmentMovement) {
+      validateInvestmentDate(input.occurredOn);
+      return requireInvestmentRecord(await db.updateInvestmentMovement(userId, investmentId, id, input));
+    },
+    async deleteInvestmentMovement(userId: string, investmentId: string, id: string) {
+      if (!await db.deleteInvestmentMovement(userId, investmentId, id)) throw new ApplicationError('investment_not_found');
+    },
+    async createInvestmentValuation(userId: string, investmentId: string, input: NewInvestmentValuation) {
+      validateInvestmentDate(input.valuedOn);
+      requireInvestmentRecord(await db.findInvestment(userId, investmentId));
+      return db.saveInvestmentValuation(userId, investmentId, { ...input, id: randomUUID() });
+    },
+    async updateInvestmentValuation(userId: string, investmentId: string, id: string, input: NewInvestmentValuation) {
+      validateInvestmentDate(input.valuedOn);
+      return requireInvestmentRecord(await db.updateInvestmentValuation(userId, investmentId, id, input));
+    },
+    async deleteInvestmentValuation(userId: string, investmentId: string, id: string) {
+      if (!await db.deleteInvestmentValuation(userId, investmentId, id)) throw new ApplicationError('investment_not_found');
     },
   };
 }
@@ -213,7 +291,9 @@ export type Application = ReturnType<typeof createApplication>;
  * @param categoryId Restrição opcional dos dados exibidos.
  * @returns Resumo com valores exatos em strings de centavos.
  */
-function summarizePeriod(period: Period, bounds: DateRange, transactions: Transaction[], categoryId?: string): PeriodSummary {
+function summarizePeriod(
+  period: Period, bounds: DateRange, transactions: Transaction[], categoryId?: string,
+): Omit<PeriodSummary, 'cashFlow'> {
   const ranges = periodBuckets(period, bounds).map((range) => ({ ...range, income: 0n, expense: 0n }));
   const categories = new Map<string, TransactionCategory & { total: bigint }>();
   const totals = { income: 0n, expense: 0n };

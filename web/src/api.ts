@@ -42,7 +42,7 @@ export function messageFor(error: unknown) {
  */
 export async function request<T>(
   path: string,
-  options: { body?: Record<string, unknown>; method?: 'POST'; signal?: AbortSignal; requestId?: string } = {},
+  options: { body?: Record<string, unknown>; method?: 'POST' | 'PATCH' | 'DELETE'; signal?: AbortSignal; requestId?: string } = {},
 ): Promise<T> {
   const response = await fetch(`/api${path}`, {
     method: options.method ?? (options.body ? 'POST' : 'GET'),

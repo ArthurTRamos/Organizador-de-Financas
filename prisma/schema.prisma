@@ -17,6 +17,11 @@ enum MovementType {
   income
 }
 
+enum InvestmentMovementType {
+  contribution
+  redemption
+}
+
 model User {
   id           String    @id
   name         String
@@ -24,6 +29,7 @@ model User {
   passwordHash String    @map("password_hash")
   accounts     Account[]
   sessions     Session[]
+  investments  Investment[]
 
   @@map("users")
 }
@@ -35,6 +41,7 @@ model Account {
   isDefault    Int           @default(0) @map("is_default")
   user         User          @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
   transactions Transaction[]
+  investmentMovements InvestmentMovement[]
 
   @@unique([userId, id])
   @@unique([userId], map: "accounts_default_per_user", where: raw("is_default = 1"))
@@ -77,6 +84,53 @@ model Session {
 
   @@index([expiresAt], map: "sessions_by_expiration")
   @@map("sessions")
+}
+
+model Investment {
+  id          String @id
+  userId      String @map("user_id")
+  name        String
+  institution String
+  kind        String
+  user        User @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  movements   InvestmentMovement[]
+  valuations  InvestmentValuation[]
+
+  @@unique([userId, id])
+  @@map("investments")
+}
+
+model InvestmentMovement {
+  id             String @id
+  userId         String @map("user_id")
+  investmentId   String @map("investment_id")
+  accountId      String @map("account_id")
+  kind           InvestmentMovementType
+  amountCents    BigInt @map("amount_cents")
+  occurredOn     String @map("occurred_on")
+  description    String?
+  requestId      String @map("request_id")
+  requestPayload String @map("request_payload")
+  deleted        Boolean @default(false)
+  investment     Investment @relation(fields: [userId, investmentId], references: [userId, id], onDelete: NoAction, onUpdate: NoAction)
+  account        Account @relation(fields: [userId, accountId], references: [userId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([userId, requestId])
+  @@index([userId, deleted, occurredOn])
+  @@index([userId, investmentId, deleted, occurredOn])
+  @@map("investment_movements")
+}
+
+model InvestmentValuation {
+  id           String @id
+  userId       String @map("user_id")
+  investmentId String @map("investment_id")
+  valuedOn     String @map("valued_on")
+  amountCents  BigInt @map("amount_cents")
+  investment   Investment @relation(fields: [userId, investmentId], references: [userId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@unique([userId, investmentId, valuedOn])
+  @@map("investment_valuations")
 }
 
 // Mantido para reconhecer bancos da versão anterior. A partir do Prisma, o histórico ativo é _prisma_migrations.
