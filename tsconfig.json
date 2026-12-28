@@ -11,5 +11,5 @@
     "verbatimModuleSyntax": true,
     "noEmit": true
   },
-  "include": ["server", "shared", "web/src", "tests", "scripts/migrate.ts", "prisma.config.ts", "vite.config.ts", "playwright.config.ts"]
+  "include": ["server", "shared", "web/src", "tests", "scripts/*.ts", "prisma.config.ts", "vite.config.ts", "playwright.config.ts"]
 }

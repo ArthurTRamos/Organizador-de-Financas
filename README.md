@@ -16,6 +16,12 @@ Coloque a chave gerada em `JWT_SECRET` no arquivo `.env` e execute `npm run dev`
 
 Para executar o build local na mesma origem, use `npm run build` e `npm start`, depois acesse [localhost:3000](http://localhost:3000). Se definir `APP_ORIGIN`, use a origem exata pela qual o navegador acessa a aplicação.
 
+## Testar a Pluggy pelo terminal
+
+No `.env` local, preencha `PLUGGY_CLIENT_ID`, `PLUGGY_CLIENT_SECRET` e `PLUGGY_ITEM_ID`. O `itemId` fica nos detalhes da conexão em **Applications → Demo → Connected Items** no painel da Pluggy. [Guia do painel da Pluggy](https://docs.pluggy.ai/en/docs/guides/dashboard-connectors#3-find-the-itemid)
+
+Execute `npm run pluggy:check` para conferir a instituição, o estado da conexão e as contas e investimentos retornados. A consulta é somente leitura e exibe os valores no terminal local.
+
 ## Prisma
 
 O arquivo definido em `DATABASE_PATH` é usado tanto pelo servidor quanto pelo CLI do Prisma. O [schema](prisma/schema.prisma) mapeia o banco e o [histórico de migrations](prisma/migrations/) controla sua evolução.

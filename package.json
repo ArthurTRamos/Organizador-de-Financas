@@ -18,13 +18,15 @@
     "postinstall": "prisma generate",
     "db:generate": "prisma generate",
     "db:migrate": "node --import tsx scripts/migrate.ts",
-    "db:studio": "npm run db:migrate && prisma studio"
+    "db:studio": "npm run db:migrate && prisma studio",
+    "pluggy:check": "node --import tsx scripts/pluggy-check.ts"
   },
   "dependencies": {
     "@fontsource/dm-sans": "^5.2.0",
     "@fontsource/instrument-serif": "^5.2.0",
     "@node-rs/argon2": "^2.0.2",
     "@prisma/adapter-better-sqlite3": "7.10.1",
+    "@prisma/adapter-pg": "7.10.1",
     "@prisma/client": "7.10.1",
     "d3": "^7.9.0",
     "express": "^5.1.0",
