@@ -45,6 +45,7 @@ const categoryKind = z.enum([...MOVEMENT_TYPES, 'all']).optional();
 const requestId = z.string().regex(/^[a-f0-9]{32}$/).optional();
 const pathId = z.string();
 const investmentPeriod = dashboardQuery.omit({ categoryId: true });
+const importBody = z.strictObject({ itemId: z.string().trim().toLowerCase().pipe(z.uuid()) });
 const cardConfirmation = z.strictObject({
   connectionId: z.uuid().optional(),
   choice: z.union([z.strictObject({ categoryId }), z.strictObject({ transactionId: z.string().min(1).max(100) })]),
@@ -271,6 +272,14 @@ export function createHttpApp(
     });
     api.get('/banks', requireAuth, async (_req, res) => {
       res.json(await banks.list(res.locals.user.id));
+    });
+    api.post('/banks/import/preview', requireAuth, async (req, res) => {
+      const { itemId } = importBody.parse(req.body);
+      res.json(await banks.previewImport(res.locals.user.id, itemId));
+    });
+    api.post('/banks/import', requireAuth, async (req, res) => {
+      const { itemId } = importBody.parse(req.body);
+      res.json(await banks.importConnection(res.locals.user.id, itemId));
     });
     api.post('/banks/connect', requireAuth, async (req, res) => {
       const { itemId } = z.strictObject({ itemId: z.uuid().optional() }).parse(req.body);

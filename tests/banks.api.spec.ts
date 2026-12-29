@@ -5,7 +5,7 @@ import { createServer } from 'node:http';
 import { test } from '@playwright/test';
 import { createApplication } from '../server/application.js';
 import { createBankConnections } from '../server/bank-connections.js';
-import { createBankReads } from '../server/configured-banks.js';
+import { configuredBanks, createBankReads } from '../server/configured-banks.js';
 import { createHttpApp } from '../server/http.js';
 import { createPluggyClient } from '../server/pluggy.js';
 import { createAccessTokens, createPasswords } from '../server/security.js';
@@ -19,14 +19,16 @@ test('persiste bancos do proprietário, recupera Webhook e mantém as outras con
     const sandboxId = randomUUID();
     const legacyId = randomUUID();
     const otherItemId = randomUUID();
+    const foreignItemId = randomUUID();
     const items = new Map<string, { attempt: string | null; id: number; sandbox: boolean; name: string; open: boolean }>();
     items.set(legacyId, { attempt: null, id: 83, sandbox: false, name: 'MeuPluggy', open: false });
     items.set(otherItemId, { attempt: randomUUID(), id: 601, sandbox: false, name: 'Outro banco', open: true });
+    items.set(foreignItemId, { attempt: randomUUID(), id: 601, sandbox: false, name: 'Item sem vínculo local', open: true });
     const now = new Date();
     const clientId = 'fake-client';
     const secret = 'webhook-unit-fixture';
     const tokenRequests: Array<{ itemId?: string; options: { clientUserId: string; oauthRedirectUri: string } }> = [];
-    const client = createPluggyClient({ clientId, clientSecret: 'test-only', itemId: legacyId }, async (input, init) => {
+    const client = createPluggyClient({ clientId, clientSecret: 'test-only' }, async (input, init) => {
       const url = new URL(String(input));
       if (url.pathname === '/auth') return Response.json({ apiKey: 'fake-api-key' });
       if (url.pathname === '/connectors') return Response.json({ results: [
@@ -63,8 +65,13 @@ test('persiste bancos do proprietário, recupera Webhook e mantém as outras con
     const app = createApplication(db, await createPasswords(), createAccessTokens(randomBytes(32)));
     const password = 'uma senha de teste longa';
     const owner = await app.register({ name: 'Arthur Ramos', email: 'owner@example.test', password });
-    await app.register({ name: 'Outra pessoa', email: 'other@example.test', password });
-    await db.banks.adoptLegacy(owner.id, legacyId);
+    const otherUser = await app.register({ name: 'Outra pessoa', email: 'other@example.test', password });
+    const env = { PLUGGY_CLIENT_ID: clientId, PLUGGY_CLIENT_SECRET: 'test-only', PLUGGY_OWNER_USER_ID: owner.id };
+    assert.deepEqual(await configuredBanks({ ...env, PLUGGY_ITEM_ID: legacyId }, 'https://frontend.example.test', db)?.banks.active(owner.id), []);
+    await db.banks.importConnection({
+      userId: otherUser.id, itemId: otherItemId, institution: 'Outro banco', status: 'UPDATED',
+      executionStatus: null, sandbox: false, legacy: false, updatedAt: now,
+    });
     const banks = createBankConnections(client, db.banks, {
       ownerId: owner.id, clientId, includeSandbox: true, oauthOrigin: 'https://frontend.example.test', webhookSecret: secret,
     }, () => now);
@@ -84,6 +91,20 @@ test('persiste bancos do proprietário, recupera Webhook e mantém as outras con
     const other = await login('other@example.test');
     assert.equal((await request.post(api + '/banks/connect', { headers: other, data: {} })).status(), 404);
     const post = (path: string, data: object) => request.post(api + path, { headers, data });
+    assert.equal((await request.post(api + '/banks/import/preview', { headers: other, data: { itemId: legacyId } })).status(), 404);
+    assert.equal((await post('/banks/import/preview', { itemId: otherItemId })).status(), 404);
+    assert.equal((await post('/banks/import', { itemId: foreignItemId })).status(), 404);
+    assert.equal((await post('/banks/import/preview', { itemId: 'inválido' })).status(), 400);
+    assert.equal((await post('/banks/import/preview', { itemId: randomUUID() })).status(), 404);
+
+    const preview = await post('/banks/import/preview', { itemId: legacyId });
+    assert.equal(preview.status(), 200);
+    assert.equal((await preview.json()).institution, 'MeuPluggy');
+    assert.deepEqual((await (await request.get(api + '/banks', { headers })).json()).connections, []);
+    const imports = await Promise.all([post('/banks/import', { itemId: legacyId }), post('/banks/import', { itemId: legacyId })]);
+    assert.deepEqual(imports.map((response) => response.status()), [200, 200]);
+    assert.equal((await (await request.get(api + '/banks', { headers })).json()).connections.length, 1);
+
     const start = await post('/banks/connect', {});
     assert.equal(start.status(), 200);
     const attempt = await start.json();
@@ -114,6 +135,8 @@ test('persiste bancos do proprietário, recupera Webhook e mantém as outras con
     assert.equal(resumed.connection.sandbox, true);
     const positions = await (await request.get(api + '/open-finance/positions', { headers })).json();
     assert.deepEqual(positions.data.investments.map(({ sandbox }: { sandbox: boolean }) => sandbox).sort(), [false, false, true]);
+    const revived = configuredBanks({ ...env, PLUGGY_INCLUDE_SANDBOX: 'true' }, 'https://frontend.example.test', db);
+    assert.deepEqual(new Set((await revived?.banks.active(owner.id))?.map((row) => row.itemId)), new Set([legacyId, itemId, sandboxId]));
 
     assert.equal((await request.delete(api + '/banks/' + itemId, { headers: other })).status(), 404);
     assert.equal((await request.delete(api + '/banks/' + itemId, { headers })).status(), 204);
@@ -123,7 +146,7 @@ test('persiste bancos do proprietário, recupera Webhook e mantém as outras con
       new Set([legacyId, sandboxId]));
     assert.equal((await post(path, { itemId })).status(), 404);
     assert.equal((await request.delete(api + '/banks/' + legacyId, { headers })).status(), 204);
-    await db.banks.adoptLegacy(owner.id, legacyId);
+    assert.equal((await post('/banks/import', { itemId: legacyId })).status(), 409);
     assert.equal((await db.banks.find(owner.id, legacyId))?.lifecycle, 'disconnected');
   } finally {
     if (server.listening) await new Promise<void>((resolve) => server.close(() => resolve()));

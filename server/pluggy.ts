@@ -1,10 +1,10 @@
 import { z } from 'zod';
 
 const apiOrigin = 'https://api.pluggy.ai';
-const itemIdFormat = z.uuid();
 const authResponse = z.object({ apiKey: z.string().trim().min(1) });
 const itemResponse = z.object({
   id: z.string().nullish(),
+  clientId: z.string().nullish(),
   clientUserId: z.string().nullish(),
   createdAt: z.string().nullish(),
   updatedAt: z.string().nullish(),
@@ -50,21 +50,17 @@ export class PluggyCheckError extends Error {
 }
 
 export function pluggyConfiguration(env: NodeJS.ProcessEnv) {
-  const { PLUGGY_CLIENT_ID, PLUGGY_CLIENT_SECRET, PLUGGY_ITEM_ID } = env;
+  const { PLUGGY_CLIENT_ID, PLUGGY_CLIENT_SECRET } = env;
   const clientId = PLUGGY_CLIENT_ID?.trim();
   const clientSecret = PLUGGY_CLIENT_SECRET?.trim();
-  const itemId = PLUGGY_ITEM_ID?.trim();
 
-  if (!clientId || !clientSecret || !itemId) {
+  if (!clientId || !clientSecret) {
     const missing = Object.entries({
-      PLUGGY_CLIENT_ID: clientId, PLUGGY_CLIENT_SECRET: clientSecret, PLUGGY_ITEM_ID: itemId,
+      PLUGGY_CLIENT_ID: clientId, PLUGGY_CLIENT_SECRET: clientSecret,
     }).filter(([, value]) => !value).map(([key]) => key);
     throw new PluggyCheckError(`Preencha no ambiente local: ${missing.join(', ')}.`);
   }
-  if (!itemIdFormat.safeParse(itemId).success) {
-    throw new PluggyCheckError('PLUGGY_ITEM_ID deve ser o UUID da conexão no painel da Pluggy.');
-  }
-  return { clientId, clientSecret, itemId };
+  return { clientId, clientSecret };
 }
 
 function httpFailure(status: number) {
@@ -124,7 +120,7 @@ export type PluggyInvestment = z.infer<typeof investment>;
 export type PluggyCardMovement = z.infer<typeof cardMovement>;
 export type PluggyItem = z.infer<typeof itemResponse>;
 
-export function createPluggyClient({ clientId, clientSecret, itemId }: ReturnType<typeof pluggyConfiguration>, transport = fetch) {
+export function createPluggyClient({ clientId, clientSecret }: ReturnType<typeof pluggyConfiguration>, transport = fetch) {
   let auth: { key: Promise<{ apiKey: string }>; expiresAt: number } | undefined;
 
   async function get<T>(stage: string, path: string, schema: z.ZodType<T>, options?: RequestInit): Promise<T> {
@@ -175,7 +171,7 @@ export function createPluggyClient({ clientId, clientSecret, itemId }: ReturnTyp
   function bound(itemId: string) {
     return {
     itemId,
-    item: () => get('Consulta da conexão', '/items/' + itemId, itemResponse),
+    item: () => get('Consulta da conexão', '/items/' + encodeURIComponent(itemId), itemResponse),
     async accounts() {
       const rows: PluggyAccount[] = [];
       for (let page = 1; ; page += 1) {
@@ -197,8 +193,10 @@ export function createPluggyClient({ clientId, clientSecret, itemId }: ReturnTyp
   }
 
   return {
-    ...bound(itemId),
     forItem: bound,
+    connector: (id: number) => get('Consulta do conector', '/connectors/' + id, z.object({
+      id: z.number().int(), isOpenFinance: z.boolean(), isSandbox: z.boolean(),
+    })),
     async connectors(includeSandbox: boolean) {
       const result = await get(
         'Lista de conectores', '/connectors?countries=BR&isOpenFinance=true&sandbox=' + includeSandbox,

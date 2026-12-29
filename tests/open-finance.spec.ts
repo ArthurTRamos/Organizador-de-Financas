@@ -31,4 +31,14 @@ test('mostra o cartão e a carteira conectada e confirma uma compra categorizada
   await expect(page.getByRole('dialog')).toContainText('O acesso a esta conexão será revogado');
   await page.getByRole('button', { name: 'Cancelar' }).click();
   await expect(page.getByRole('region', { name: 'Conexões' })).toContainText('Banco de teste');
+
+  await page.getByRole('button', { name: 'Importar conexão existente' }).click();
+  const importDialog = page.getByRole('dialog', { name: 'Importar conexão existente' });
+  await importDialog.getByLabel('Item ID').fill(finance.importItemId);
+  await importDialog.getByRole('button', { name: 'Conferir conexão' }).click();
+  await expect(importDialog.getByRole('region', { name: 'Prévia da conexão' })).toContainText('Segundo banco');
+  await importDialog.getByRole('button', { name: 'Confirmar importação' }).click();
+  const connections = page.getByRole('region', { name: 'Conexões' });
+  await expect(connections).toContainText('Segundo banco');
+  await expect(connections).toContainText('Banco de teste');
 });

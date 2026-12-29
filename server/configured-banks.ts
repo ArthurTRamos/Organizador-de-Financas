@@ -83,14 +83,12 @@ export function createBankReads(client: PluggyClient, banks: BankConnections, st
   };
 }
 
-export async function configuredBanks(env: NodeJS.ProcessEnv, appOrigin: string, db: CardExpenseStore & { banks: BankStore }) {
+export function configuredBanks(env: NodeJS.ProcessEnv, appOrigin: string, db: CardExpenseStore & { banks: BankStore }) {
   const owner = z.uuid().safeParse(env.PLUGGY_OWNER_USER_ID?.trim());
   const clientId = env.PLUGGY_CLIENT_ID?.trim();
   const clientSecret = env.PLUGGY_CLIENT_SECRET?.trim();
   if (!owner.success || !clientId || !clientSecret) return undefined;
-  const legacy = z.uuid().safeParse(env.PLUGGY_ITEM_ID?.trim());
-  if (legacy.success) await db.banks.adoptLegacy(owner.data, legacy.data);
-  const client = createPluggyClient({ clientId, clientSecret, itemId: legacy.success ? legacy.data : '' });
+  const client = createPluggyClient({ clientId, clientSecret });
   const origin = new URL(appOrigin);
   const banks = createBankConnections(client, db.banks, {
     ownerId: owner.data, clientId,

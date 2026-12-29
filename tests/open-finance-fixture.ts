@@ -17,11 +17,12 @@ export const ownerEmail = 'proprietario@example.test';
 export const otherEmail = 'outro@example.test';
 
 export const test = base.extend<{ finance: {
-  url: string; date: string; purchaseId: string; replacementId: string; extraId: string; pendingId: string; paymentId: string;
+  url: string; importItemId: string; date: string; purchaseId: string; replacementId: string; extraId: string; pendingId: string; paymentId: string;
   fail: () => void; calls: () => number;
 } }>({
   finance: async ({}, use) => {
     const itemId = randomUUID();
+    const importItemId = randomUUID();
     const accountId = randomUUID();
     const bankingId = randomUUID();
     const purchaseId = randomUUID();
@@ -42,13 +43,16 @@ export const test = base.extend<{ finance: {
       { ...baseMovement, id: pendingId, description: 'Compra pendente', amount: 12, status: 'PENDING' },
       { ...baseMovement, id: paymentId, description: 'Pagamento cartão', amount: -140, type: 'CREDIT', providerCode: 'PAGAMENTO_FATURA' },
     ];
-    const client = createPluggyClient({ clientId: 'fake-client', clientSecret: 'fake-secret', itemId }, async (input) => {
+    const client = createPluggyClient({ clientId: 'fake-client', clientSecret: 'fake-secret' }, async (input) => {
       const address = new URL(String(input));
       calls += 1;
       if (responsesFail) return Response.json({ error: 'private data' }, { status: 503 });
       switch (address.pathname) {
         case '/auth': return Response.json({ apiKey: 'private-key' });
         case '/items/' + itemId: return Response.json({ connector: { name: 'Banco de teste' }, status: 'UPDATED' });
+        case '/items/' + importItemId: return Response.json({
+          id: importItemId, connector: { name: 'Segundo banco', isSandbox: false, isOpenFinance: true }, status: 'UPDATED',
+        });
         case '/accounts': return Response.json({ page: 1, totalPages: 1, results: [
           { id: bankingId, type: 'BANK', name: 'Conta conectada', balance: 99.15, currencyCode: 'BRL' },
           { id: accountId, type: 'CREDIT', subtype: 'CREDIT_CARD', name: 'Cartão conectado', balance: 175, currencyCode: 'BRL' },
@@ -77,8 +81,11 @@ export const test = base.extend<{ finance: {
       const application = createApplication(db, await createPasswords(), createAccessTokens(randomBytes(32)));
       const owner = await application.register({ email: ownerEmail, name: 'Proprietário', password });
       await application.register({ email: otherEmail, name: 'Outro usuário', password });
-      const openFinance = createOpenFinance(client, owner.id, db);
-      await db.banks.adoptLegacy(owner.id, itemId);
+      const openFinance = createOpenFinance(client.forItem(itemId), owner.id, db);
+      await db.banks.importConnection({
+        userId: owner.id, itemId, institution: 'Banco de teste', status: 'UPDATED', executionStatus: null,
+        updatedAt: new Date(), sandbox: false, legacy: true,
+      });
       const banks = createBankConnections(client, db.banks, {
         ownerId: owner.id, clientId: 'fake-client', includeSandbox: true,
       });
@@ -93,7 +100,7 @@ export const test = base.extend<{ finance: {
         const url = 'http://127.0.0.1:' + bound.port;
         server.on('request', createHttpApp(application, { appOrigin: url, webDirectory: resolve('web/dist'), openFinance, banks }));
         await use({
-          url, date, purchaseId, replacementId, extraId, pendingId, paymentId,
+          url, importItemId, date, purchaseId, replacementId, extraId, pendingId, paymentId,
           fail: () => { responsesFail = true; }, calls: () => calls,
         });
       } finally {

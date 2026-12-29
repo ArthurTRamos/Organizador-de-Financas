@@ -55,6 +55,55 @@ export function createBankConnections(client: PluggyClient, store: BankStore, op
     revisions.set(itemId, (revisions.get(itemId) ?? 0) + 1);
   }
 
+  function checkImportAccess(userId: string, bank: ConnectionRow) {
+    if (bank.userId !== userId) throw unavailable();
+    if (bank.lifecycle !== 'active') {
+      throw new OpenFinanceError(409, 'bank_disconnected', 'Este Item foi desconectado. Para renovar o acesso, conecte o banco novamente.');
+    }
+    if (bank.sandbox && !includeSandbox) {
+      throw new OpenFinanceError(422, 'sandbox_disabled', 'Habilite o sandbox para importar conexões de teste.');
+    }
+  }
+
+  async function prepareImport(userId: string, itemId: string): Promise<ConnectionRow> {
+    authorize(userId);
+    const known = await store.findItem(itemId);
+    if (known) {
+      checkImportAccess(userId, known);
+      return known;
+    }
+
+    let item: PluggyItem;
+    try {
+      item = await client.forItem(itemId).item();
+    } catch (error) {
+      if (error instanceof PluggyCheckError && (error.status === 403 || error.status === 404)) throw unavailable();
+      throw error;
+    }
+    if (item.id !== itemId || (item.clientId && item.clientId !== clientId)) throw unavailable();
+    const reference = item.clientUserId;
+    if (reference && reference !== userId) {
+      const attempt = uid.safeParse(reference).success ? await store.attempt(reference) : null;
+      if (!attempt || attempt.userId !== userId || (attempt.itemId && attempt.itemId !== itemId) ||
+        (attempt.targetItemId && attempt.targetItemId !== itemId)) throw unavailable();
+    }
+    const connector = item.connector;
+    let sandbox = connector.isSandbox;
+    let openFinance = connector.isOpenFinance;
+    if (sandbox == null || openFinance == null) {
+      if (connector.id == null) throw unavailable();
+      const details = await client.connector(connector.id);
+      if (details.id !== connector.id) throw unavailable();
+      ({ isSandbox: sandbox, isOpenFinance: openFinance } = details);
+    }
+    const candidate = {
+      userId, itemId, ...itemMetadata(item, clock()),
+      sandbox, legacy: !openFinance, lifecycle: 'active',
+    };
+    checkImportAccess(userId, candidate);
+    return candidate;
+  }
+
   async function complete(userId: string, attemptId: string, itemId: string, verifiedItem?: PluggyItem) {
     const attempt = await store.attempt(attemptId);
     if (!attempt || attempt.userId !== userId || (attempt.itemId && attempt.itemId !== itemId) ||
@@ -117,12 +166,22 @@ export function createBankConnections(client: PluggyClient, store: BankStore, op
       }));
       return { connections: (await store.list(userId)).map(publicBank), includeSandbox };
     },
+    async previewImport(userId: string, itemId: string) {
+      return publicBank(await prepareImport(userId, itemId));
+    },
+    async importConnection(userId: string, itemId: string) {
+      const { lifecycle, ...candidate } = await prepareImport(userId, itemId);
+      const stored = await store.importConnection(candidate);
+      checkImportAccess(userId, stored);
+      invalidate(itemId);
+      return publicBank(stored);
+    },
     async start(userId: string, target?: string): Promise<BankConnectSession> {
       authorize(userId);
       const bank = target ? await store.find(userId, target) : undefined;
       if (target && (!bank || bank.lifecycle !== 'active' || (bank.sandbox && !includeSandbox))) throw unavailable();
       if (bank?.legacy) {
-        throw new OpenFinanceError(422, 'legacy_bank', 'Renove a autorização da conexão no MeuPluggy.');
+        throw new OpenFinanceError(422, 'legacy_bank', 'Renove a autorização no provedor de origem.');
       }
       const connectors = target ? [] : await client.connectors(includeSandbox);
       if (!target && !connectors.length) {

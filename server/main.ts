@@ -26,7 +26,7 @@ const passwords = await createPasswords();
 const databasePath = process.env.DATABASE_PATH || 'data/clara.sqlite';
 const db = await openSqlite(databasePath);
 const app = createHttpApp(createApplication(db, passwords, tokens), {
-  appOrigin, webDirectory, ...await configuredBanks(process.env, appOrigin, db),
+  appOrigin, webDirectory, ...configuredBanks(process.env, appOrigin, db),
 });
 
 const server = app.listen(port, process.env.HOST ?? '127.0.0.1', () => {

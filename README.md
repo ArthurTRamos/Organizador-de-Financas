@@ -16,13 +16,13 @@ Coloque a chave gerada em `JWT_SECRET` no arquivo `.env` e execute `npm run dev`
 
 Para executar o build local na mesma origem, use `npm run build` e `npm start`, depois acesse [localhost:3000](http://localhost:3000). Se definir `APP_ORIGIN`, use a origem exata pela qual o navegador acessa a aplicação.
 
-## Testar a Pluggy pelo terminal
+## Conectar bancos pela Pluggy
 
-No `.env` local, preencha `PLUGGY_CLIENT_ID`, `PLUGGY_CLIENT_SECRET` e `PLUGGY_ITEM_ID`. O `itemId` fica nos detalhes da conexão em **Applications → Demo → Connected Items** no painel da Pluggy. [Guia do painel da Pluggy](https://docs.pluggy.ai/en/docs/guides/dashboard-connectors#3-find-the-itemid)
+No `.env` local, preencha `PLUGGY_CLIENT_ID`, `PLUGGY_CLIENT_SECRET` e `PLUGGY_OWNER_USER_ID`. Você pode conferir o ID do usuário no campo `id` da rota [localhost:5173/api/auth/me](http://localhost:5173/api/auth/me) após fazer login. Reinicie o servidor após alterar o `.env`.
 
-Execute `npm run pluggy:check` para conferir a instituição, o estado da conexão e as contas e investimentos retornados. A consulta é somente leitura e exibe os valores no terminal local.
+Na aba **Bancos**, use **Conectar banco** para abrir o widget ou **Importar conexão existente** para colar o Item ID de uma conexão já criada na aplicação Pluggy. O ID fica nos detalhes da conexão em **Applications → Demo → Connected Items**. Os vínculos salvos no SQLite são carregados ao abrir a Clara. [Guia do painel da Pluggy](https://docs.pluggy.ai/en/docs/guides/dashboard-connectors#3-find-the-itemid)
 
-Para habilitar a mesma conexão nas telas da Clara, defina `PLUGGY_OWNER_USER_ID` com o ID do seu usuário local. Você pode conferir seu ID no campo `id` da rota [localhost:5173/api/auth/me](http://localhost:5173/api/auth/me) após fazer login no ambiente de desenvolvimento. Reinicie o servidor após alterar o `.env`.
+Execute `npm run pluggy:check` para consultar no terminal as contas e investimentos dos Items ativos já cadastrados para o proprietário.
 
 A aba **Bancos** abre o Pluggy Connect para os conectores brasileiros de Open Finance habilitados na sua aplicação. Em desenvolvimento, defina `PLUGGY_INCLUDE_SANDBOX=true` para usar o [sandbox da Pluggy](https://docs.pluggy.ai/en/docs/guides/sandbox). Dados de teste são identificados como sandbox nas telas.
 

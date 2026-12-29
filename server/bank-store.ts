@@ -1,14 +1,21 @@
-import type { PrismaClient } from './generated/prisma/client.js';
+import { Prisma, type PrismaClient } from './generated/prisma/client.js';
+
+type BankMetadata = {
+  userId: string; itemId: string; institution: string; status: string;
+  executionStatus: string | null; sandbox: boolean; updatedAt: Date;
+};
 
 export function createBankStore(db: PrismaClient) {
   return {
-    async adoptLegacy(userId: string, itemId: string) {
-      if (!await db.user.findUnique({ where: { id: userId }, select: { id: true } })) return;
-      await db.bankConnection.upsert({
-        where: { itemId },
-        create: { itemId, userId, institution: 'MeuPluggy', status: 'UPDATED', legacy: true, updatedAt: new Date() },
-        update: {},
-      });
+    async importConnection(data: BankMetadata & { legacy: boolean }) {
+      try {
+        return await db.bankConnection.upsert({
+          where: { itemId: data.itemId }, create: data, update: {},
+        });
+      } catch (error) {
+        if (!(error instanceof Prisma.PrismaClientKnownRequestError) || error.code !== 'P2002') throw error;
+        return db.bankConnection.findUniqueOrThrow({ where: { itemId: data.itemId } });
+      }
     },
     list(userId: string) {
       return db.bankConnection.findMany({
@@ -19,15 +26,16 @@ export function createBankStore(db: PrismaClient) {
     find(userId: string, itemId: string) {
       return db.bankConnection.findFirst({ where: { userId, itemId } });
     },
+    findItem(itemId: string) {
+      return db.bankConnection.findUnique({ where: { itemId } });
+    },
     createAttempt(data: { id: string; userId: string; targetItemId?: string; connectors: string; expiresAt: Date }) {
       return db.bankConnectAttempt.create({ data });
     },
     attempt(id: string) {
       return db.bankConnectAttempt.findUnique({ where: { id } });
     },
-    async complete(attemptId: string, info: {
-      userId: string; itemId: string; institution: string; status: string; executionStatus: string | null; sandbox: boolean; updatedAt: Date;
-    }) {
+    async complete(attemptId: string, info: BankMetadata) {
       const { itemId, userId, sandbox, ...metadata } = info;
       return db.$transaction(async (tx) => {
         const existing = await tx.bankConnection.findUnique({ where: { itemId } });

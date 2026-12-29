@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from 'react';
 import { useSearchParams } from 'react-router';
 import type { ConnectEventPayload } from 'react-pluggy-connect';
 import type { BankConnection, BankConnectSession } from '../../shared/open-finance.js';
@@ -30,6 +30,7 @@ export function BanksScreen({ onSessionEnd }: { onSessionEnd: () => void }) {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [session, setSession] = useState<BankConnectSession>();
+  const [importing, setImporting] = useState(false);
   const [disconnect, setDisconnect] = useState<BankConnection>();
   const [deleting, setDeleting] = useState(false);
   const [reload, setReload] = useState(0);
@@ -161,8 +162,14 @@ export function BanksScreen({ onSessionEnd }: { onSessionEnd: () => void }) {
   return <main className="dashboard">
     <header className="dashboard-header">
       <div><h1>Bancos</h1><p className="muted">Administre o acesso às suas contas via Pluggy.</p></div>
-      {connections && <button className="button primary" type="button" disabled={loading || Boolean(session)}
-        onClick={() => void start()}>Conectar banco</button>}
+      {connections && <div className="investment-actions">
+        <button className="button secondary" type="button" disabled={loading || Boolean(session)} onClick={() => setImporting(true)}>
+          Importar conexão existente
+        </button>
+        <button className="button primary" type="button" disabled={loading || Boolean(session)} onClick={() => void start()}>
+          Conectar banco
+        </button>
+      </div>}
     </header>
     {sandbox && <p className="feedback">Para usar dados simulados, selecione Sandbox e depois Fluxo Open Finance no widget.</p>}
     {notice && <p className="feedback success" role="status">{notice}</p>}
@@ -178,7 +185,7 @@ export function BanksScreen({ onSessionEnd }: { onSessionEnd: () => void }) {
             <p className="muted">Atualização em {new Intl.DateTimeFormat('pt-BR', {
               dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo',
             }).format(new Date(bank.updatedAt))}</p>
-            {bank.legacy && bank.status !== 'UPDATED' && <p>Renove a autorização no MeuPluggy.</p>}
+            {bank.legacy && bank.status !== 'UPDATED' && <p>Renove a autorização no provedor de origem.</p>}
           </div>
           <div className="investment-actions">
             {!bank.legacy && bank.lifecycle === 'active' && (!bank.sandbox || sandbox) && (
@@ -221,5 +228,74 @@ export function BanksScreen({ onSessionEnd }: { onSessionEnd: () => void }) {
           onClick={() => void disconnectBank()}>Confirmar desconexão</button>
       </div>
     </dialog>}
+    {importing && <ImportBankDialog onSessionEnd={onSessionEnd} onClose={() => setImporting(false)}
+      onImported={(bank) => {
+        setImporting(false);
+        setNotice('Conexão de ' + bank.institution + ' vinculada.');
+        setReload((value) => value + 1);
+      }} />}
   </main>;
+}
+
+function ImportBankDialog({ onClose, onImported, onSessionEnd }: {
+  onClose: () => void; onImported: (bank: BankConnection) => void; onSessionEnd: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const [preview, setPreview] = useState<BankConnection>();
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    const element = dialog.current;
+    element?.showModal();
+    return () => element?.close();
+  }, []);
+
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (pending) return;
+    const itemId = preview?.itemId ?? String(new FormData(event.currentTarget).get('itemId') ?? '').trim();
+    setPending(true);
+    setError('');
+    try {
+      const bank = await request<BankConnection>(preview ? '/banks/import' : '/banks/import/preview', { body: { itemId } });
+      if (preview) onImported(bank);
+      else setPreview(bank);
+    } catch (failure) {
+      if (isUnauthorized(failure)) onSessionEnd();
+      else setError(messageFor(failure));
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <dialog ref={dialog} className="transaction-dialog" aria-labelledby="import-bank-title" onCancel={(event) => {
+      event.preventDefault();
+      if (!pending) onClose();
+    }}>
+      <header className="dialog-header"><h2 id="import-bank-title">Importar conexão existente</h2></header>
+      <form className="form-stack" onSubmit={submit}>
+        {preview ? (
+          <section aria-label="Prévia da conexão">
+            <strong>{preview.institution}</strong>
+            <p className="muted">{connectionLabel(preview)}{preview.sandbox ? ' · Sandbox' : preview.legacy ? ' · Conexão direta' : ' · Open Finance'}</p>
+          </section>
+        ) : (
+          <label className="field">
+            Item ID
+            <input name="itemId" type="text" required autoComplete="off" spellCheck={false} maxLength={80} disabled={pending} />
+            <span className="muted">Copie o ID em Applications → Demo → Connected Items no painel da Pluggy.</span>
+          </label>
+        )}
+        {error && <p className="feedback error" role="alert">{error}</p>}
+        <div className="dialog-actions">
+          <button type="button" className="button secondary" onClick={onClose} disabled={pending}>Cancelar</button>
+          <button type="submit" className="button primary" disabled={pending}>
+            {preview ? 'Confirmar importação' : 'Conferir conexão'}
+          </button>
+        </div>
+      </form>
+    </dialog>
+  );
 }

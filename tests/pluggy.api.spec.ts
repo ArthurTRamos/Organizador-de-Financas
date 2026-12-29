@@ -3,14 +3,11 @@ import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from '@playwright/test';
 import { checkPluggy } from '../scripts/pluggy-check.js';
+import { createPluggyClient } from '../server/pluggy.js';
 
 test('consulta a conexão e percorre todas as páginas de contas e investimentos', async () => {
-  const env = {
-    PLUGGY_CLIENT_ID: 'client-test',
-    PLUGGY_CLIENT_SECRET: 'secret-test',
-    PLUGGY_ITEM_ID: '21f68d86-9acd-4f0d-8b88-00ba75bdeafe',
-  };
-  const itemId = env.PLUGGY_ITEM_ID;
+  const credentials = { clientId: 'client-test', clientSecret: 'secret-test' };
+  const itemId = '21f68d86-9acd-4f0d-8b88-00ba75bdeafe';
   const key = 'api-key-test';
   const requests: Array<{ method?: string; url: URL; key?: string | string[] }> = [];
   let authBody = '';
@@ -54,13 +51,14 @@ test('consulta a conexão e percorre todas as páginas de contas e investimentos
     await once(server, 'listening');
     const address = server.address();
     assert(address && typeof address !== 'string');
-    const report = await checkPluggy(env, (input, options) => {
+    const client = createPluggyClient(credentials, (input, options) => {
       const url = new URL(String(input));
       assert.equal(url.origin, 'https://api.pluggy.ai');
       assert.equal(options?.redirect, 'error');
       return fetch(`http://127.0.0.1:${address.port}${url.pathname}${url.search}`, options);
     });
-    assert.deepEqual(JSON.parse(authBody), { clientId: env.PLUGGY_CLIENT_ID, clientSecret: env.PLUGGY_CLIENT_SECRET });
+    const report = await checkPluggy(client.forItem(itemId));
+    assert.deepEqual(JSON.parse(authBody), credentials);
     assert.deepEqual(requests.map(({ method, url, key: apiKey }) => [method, url.pathname, apiKey]), [
       ['POST', '/auth', undefined],
       ['GET', `/items/${itemId}`, key],
