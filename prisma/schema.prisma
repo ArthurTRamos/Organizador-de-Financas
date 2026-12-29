@@ -30,8 +30,39 @@ model User {
   accounts     Account[]
   sessions     Session[]
   investments  Investment[]
+  bankConnections BankConnection[]
+  bankAttempts BankConnectAttempt[]
 
   @@map("users")
+}
+
+model BankConnection {
+  itemId          String   @id @map("item_id")
+  userId          String   @map("user_id")
+  institution     String
+  status          String
+  executionStatus String?  @map("execution_status")
+  sandbox         Boolean  @default(false)
+  legacy          Boolean  @default(false)
+  updatedAt       DateTime @map("updated_at")
+  lifecycle       String   @default("active")
+  user            User     @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@index([userId, lifecycle])
+  @@map("bank_connections")
+}
+
+model BankConnectAttempt {
+  id           String   @id
+  userId       String   @map("user_id")
+  itemId       String?  @map("item_id")
+  targetItemId String?  @map("target_item_id")
+  connectors   String
+  expiresAt    DateTime @map("expires_at")
+  user         User     @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@index([userId, expiresAt])
+  @@map("bank_connect_attempts")
 }
 
 model Account {
@@ -70,10 +101,27 @@ model Transaction {
   requestId    String?      @map("request_id")
   account      Account      @relation(fields: [userId, accountId], references: [userId, id], onDelete: NoAction, onUpdate: NoAction)
   category     Category     @relation(fields: [categoryId, movementType], references: [id, kind], onDelete: NoAction, onUpdate: NoAction)
+  cardLinks    CardExpenseLink[]
 
+  @@unique([userId, id])
   @@unique([userId, requestId])
   @@index([userId, occurredOn(sort: Desc), id(sort: Desc)], map: "transactions_by_owner_and_date")
   @@map("transactions")
+}
+
+model CardExpenseLink {
+  userId        String      @map("user_id")
+  itemId        String      @map("item_id")
+  cardId        String      @map("card_id")
+  sourceKey     String      @map("source_key")
+  externalId    String      @map("external_id")
+  transactionId String      @map("transaction_id")
+  transaction   Transaction @relation(fields: [userId, transactionId], references: [userId, id], onDelete: NoAction, onUpdate: NoAction)
+
+  @@id([userId, itemId, cardId, sourceKey])
+  @@unique([userId, itemId, cardId, externalId])
+  @@index([userId, transactionId])
+  @@map("card_expense_links")
 }
 
 model Session {

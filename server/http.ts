@@ -10,6 +10,10 @@ import { z } from 'zod';
 import { INVESTMENT_MOVEMENT_TYPES, MAX_AMOUNT_CENTS, MAX_DESCRIPTION, MIN_PASSWORD, MOVEMENT_TYPES, PERIODS } from '../shared/contracts.js';
 import { ApplicationError, SESSION_SECONDS } from './application.js';
 import type { Application, FailureCode } from './application.js';
+import { periodBounds } from '../shared/periods.js';
+import { OpenFinanceError, type OpenFinance } from './open-finance.js';
+import { PluggyCheckError } from './pluggy.js';
+import type { BankConnections } from './bank-connections.js';
 
 const email = z.string().trim().max(254).pipe(z.email());
 const registerBody = z.strictObject({
@@ -41,6 +45,11 @@ const categoryKind = z.enum([...MOVEMENT_TYPES, 'all']).optional();
 const requestId = z.string().regex(/^[a-f0-9]{32}$/).optional();
 const pathId = z.string();
 const investmentPeriod = dashboardQuery.omit({ categoryId: true });
+const cardConfirmation = z.strictObject({
+  connectionId: z.uuid().optional(),
+  choice: z.union([z.strictObject({ categoryId }), z.strictObject({ transactionId: z.string().min(1).max(100) })]),
+  expected: z.strictObject({ amountCents: z.number().int().positive().max(MAX_AMOUNT_CENTS), postedOn: date }),
+});
 const valuationBody = z.strictObject({
   valuedOn: date,
   amountCents: z.number().int().min(0).max(MAX_AMOUNT_CENTS),
@@ -91,7 +100,9 @@ function sessionCookie(request: Request, name: string) {
  */
 export function createHttpApp(
   application: Application,
-  { appOrigin, webDirectory }: { appOrigin: string; webDirectory?: string },
+  { appOrigin, webDirectory, openFinance, banks }: {
+    appOrigin: string; webDirectory?: string; openFinance?: OpenFinance; banks?: BankConnections;
+  },
 ) {
   const app = express();
   const api = express.Router();
@@ -100,6 +111,17 @@ export function createHttpApp(
   const cookie: CookieOptions = { httpOnly: true, secure, sameSite: 'lax', path: '/' };
   const readToken = (req: Request) => sessionCookie(req, cookieName);
   app.disable('x-powered-by');
+
+  if (banks) {
+    api.post('/open-finance/webhook', express.raw({ type: 'application/json', limit: '32kb' }), async (req, res) => {
+      if (!Buffer.isBuffer(req.body)) {
+        res.status(400).end();
+        return;
+      }
+      await banks.webhook(req.body, req.get('X-Pluggy-Signature') ?? '');
+      res.status(204).end();
+    });
+  }
 
   api.use((req, res, next) => {
     res.set('Cache-Control', 'no-store');
@@ -218,9 +240,66 @@ export function createHttpApp(
     res.status(204).end();
   });
 
+  if (openFinance) {
+    api.get('/open-finance/positions', requireAuth, async (_req, res) => {
+      res.json(await openFinance.positions(res.locals.user.id));
+    });
+    api.post('/open-finance/positions/refresh', requireAuth, async (_req, res) => {
+      res.json(await openFinance.positions(res.locals.user.id, true));
+    });
+    api.get('/open-finance/card-movements', requireAuth, async (req, res) => {
+      const { period, date } = investmentPeriod.parse(req.query);
+      res.json(await openFinance.cardMovements(res.locals.user.id, periodBounds(period, date)));
+    });
+    api.post('/open-finance/card-movements/refresh', requireAuth, async (req, res) => {
+      const { period, date } = investmentPeriod.parse(req.body);
+      res.json(await openFinance.cardMovements(res.locals.user.id, periodBounds(period, date), true));
+    });
+    api.get('/open-finance/card-movements/:id/review', requireAuth, async (req, res) => {
+      res.json(await openFinance.review(res.locals.user.id, z.uuid().parse(req.params.id), z.uuid().optional().parse(req.query.connectionId)));
+    });
+    api.post('/open-finance/card-movements/:id/confirm', requireAuth, async (req, res) => {
+      const { choice, expected, connectionId } = cardConfirmation.parse(req.body);
+      res.json(await openFinance.confirm(res.locals.user.id, z.uuid().parse(req.params.id), choice, expected, connectionId));
+    });
+  }
+
+  if (banks) {
+    api.get('/banks/access', requireAuth, (_req, res) => {
+      banks.authorize(res.locals.user.id);
+      res.status(204).end();
+    });
+    api.get('/banks', requireAuth, async (_req, res) => {
+      res.json(await banks.list(res.locals.user.id));
+    });
+    api.post('/banks/connect', requireAuth, async (req, res) => {
+      const { itemId } = z.strictObject({ itemId: z.uuid().optional() }).parse(req.body);
+      res.json(await banks.start(res.locals.user.id, itemId));
+    });
+    api.get('/banks/connect/:id', requireAuth, async (req, res) => {
+      res.json(await banks.resume(res.locals.user.id, z.uuid().parse(req.params.id)));
+    });
+    api.post('/banks/connect/:id', requireAuth, async (req, res) => {
+      const { itemId } = z.strictObject({ itemId: z.uuid() }).parse(req.body);
+      res.json(await banks.confirm(res.locals.user.id, z.uuid().parse(req.params.id), itemId));
+    });
+    api.delete('/banks/:itemId', requireAuth, async (req, res) => {
+      await banks.disconnect(res.locals.user.id, z.uuid().parse(req.params.itemId));
+      res.status(204).end();
+    });
+  }
+
   api.use((_req, res) => res.status(404).json({ code: 'not_found', message: 'Rota não encontrada.' }));
 
   const apiError: ErrorRequestHandler = (error, _req, res, _next) => {
+    if (error instanceof OpenFinanceError) {
+      res.status(error.status).json({ code: error.code, message: error.message });
+      return;
+    }
+    if (error instanceof PluggyCheckError) {
+      res.status(502).json({ code: 'pluggy_unavailable', message: 'Não foi possível atualizar os dados conectados.' });
+      return;
+    }
     if (error instanceof ApplicationError) {
       const [status, message] = responses[error.code];
       res.status(status).json({ code: error.code, message });

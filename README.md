@@ -22,6 +22,12 @@ No `.env` local, preencha `PLUGGY_CLIENT_ID`, `PLUGGY_CLIENT_SECRET` e `PLUGGY_I
 
 Execute `npm run pluggy:check` para conferir a instituição, o estado da conexão e as contas e investimentos retornados. A consulta é somente leitura e exibe os valores no terminal local.
 
+Para habilitar a mesma conexão nas telas da Clara, defina `PLUGGY_OWNER_USER_ID` com o ID do seu usuário local. Você pode conferir seu ID no campo `id` da rota [localhost:5173/api/auth/me](http://localhost:5173/api/auth/me) após fazer login no ambiente de desenvolvimento. Reinicie o servidor após alterar o `.env`.
+
+A aba **Bancos** abre o Pluggy Connect para os conectores brasileiros de Open Finance habilitados na sua aplicação. Em desenvolvimento, defina `PLUGGY_INCLUDE_SANDBOX=true` para usar o [sandbox da Pluggy](https://docs.pluggy.ai/en/docs/guides/sandbox). Dados de teste são identificados como sandbox nas telas.
+
+Para o retorno OAuth, configure `APP_ORIGIN` com a origem HTTPS pública da Clara e permita essa origem no painel da Pluggy. Para recuperar conexões quando a aba do widget fecha, configure no painel os eventos `item/created`, `item/updated`, `item/error` e `item/deleted` para a rota HTTPS `/api/open-finance/webhook` e coloque o segredo de assinatura em `PLUGGY_WEBHOOK_SECRET`. [Retorno OAuth](https://docs.pluggy.ai/en/docs/connect-widget/oauth-support) · [Webhooks](https://docs.pluggy.ai/en/reference/webhooks)
+
 ## Prisma
 
 O arquivo definido em `DATABASE_PATH` é usado tanto pelo servidor quanto pelo CLI do Prisma. O [schema](prisma/schema.prisma) mapeia o banco e o [histórico de migrations](prisma/migrations/) controla sua evolução.

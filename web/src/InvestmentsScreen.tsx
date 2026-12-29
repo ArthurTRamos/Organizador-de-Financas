@@ -5,6 +5,7 @@ import { isUnauthorized, messageFor, request } from './api.js';
 import { CashFlowTotals } from './CashFlowTotals.js';
 import { formatCivilDate, formatMoney } from './format.js';
 import { InvestmentDialog, movementLabels, type InvestmentAction } from './InvestmentDialog.js';
+import { ConnectedInvestments } from './OpenFinanceSections.js';
 import { PeriodSelector, type PeriodSelection } from './PeriodSelector.js';
 
 function useInvestmentQuery<T>(path: string, onSessionEnd: () => void) {
@@ -66,12 +67,12 @@ export function InvestmentsScreen({ onSessionEnd, ...selection }: PeriodSelectio
         <>
           <CashFlowTotals cashFlow={data.cashFlow} />
           <section className="panel portfolio-summary" aria-labelledby="portfolio-value">
-            <h2 id="portfolio-value">Valor informado da carteira</h2>
+            <h2 id="portfolio-value">Valor informado da carteira manual</h2>
             {hasValuations ? <strong>{formatMoney(data.reportedValueCents)}</strong> : <p>Sem posições registradas.</p>}
             {missingValuations > 0 && <p className="muted">Aplicações sem posição registrada: {missingValuations}</p>}
           </section>
           <section className="panel" aria-labelledby="investments-list">
-            <h2 id="investments-list">Aplicações</h2>
+            <h2 id="investments-list">Aplicações manuais</h2>
             {data.investments.length ? (
               <ul className="investment-list">
                 {data.investments.map((investment) => (
@@ -95,6 +96,7 @@ export function InvestmentsScreen({ onSessionEnd, ...selection }: PeriodSelectio
           </section>
         </>
       )}
+      <ConnectedInvestments onSessionEnd={onSessionEnd} />
       {dialogOpen && (
         <InvestmentDialog action={{ type: 'create' }} onSessionEnd={onSessionEnd}
           onClose={() => setDialogOpen(false)} onSaved={() => {

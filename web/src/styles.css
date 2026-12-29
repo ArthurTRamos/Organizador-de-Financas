@@ -184,6 +184,20 @@ button:disabled { opacity: .58; cursor: default; }
 .investment-actions { display: flex; flex-wrap: wrap; gap: .45rem .7rem; }
 .investment-checkbox { display: flex; align-items: center; gap: .45rem; font-size: .9rem; }
 .investment-back { justify-self: start; font-size: .9rem; }
+.connected-section { display: grid; gap: .9rem; min-width: 0; align-content: start; }
+.connected-heading { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: .6rem 1rem; }
+.connected-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr)); gap: .8rem; }
+.connected-status { font-size: .88rem; }
+.connected-status > p + p { margin-top: .3rem; }
+.connected-section h3 { margin: 0 0 .45rem; font-size: 1rem; }
+.connected-values { display: flex; flex-wrap: wrap; gap: .35rem 1rem; font-weight: 700; margin-block: .4rem; }
+.connected-fields { display: grid; gap: .35rem; margin: .35rem 0 0; font-size: .88rem; }
+.connected-fields div { display: flex; flex-wrap: wrap; gap: .25rem .5rem; }
+.connected-fields dt { color: var(--muted); }
+.connected-fields dd { margin: 0; }
+.connected-positions details { width: 100%; }
+.connected-positions summary { cursor: pointer; }
+.connected-positions summary span { margin-inline-start: .6rem; color: var(--green); }
 .dashboard-header h1 { overflow-wrap: anywhere; }
 .chart-layout { display: grid; grid-template-columns: minmax(0, 1.3fr) minmax(0, 1fr); gap: 1rem; }
 .days-chart { width: 100%; display: block; margin-top: .95rem; max-height: 12.5rem; }

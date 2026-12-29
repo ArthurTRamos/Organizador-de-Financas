@@ -73,7 +73,7 @@ test('consulta a conexão e percorre todas as páginas de contas e investimentos
     assert.equal(requests.at(-1)?.url.search, `?itemId=${itemId}&after=cursor%2Fteste`);
     assert.equal(report.institution, 'Banco Teste');
     assert.equal(report.status, 'UPDATED');
-    assert.deepEqual(report.accounts.map((account) => account.Referência), ['Saldo informado', 'Fatura em aberto']);
+    assert.deepEqual(report.accounts.map((account) => account.Referência), ['Saldo informado', 'Saldo do cartão informado']);
     assert.deepEqual(report.investments.map((investment) => investment.Referência), ['Saldo líquido', 'Valor bruto']);
     assert.match(report.investments[0].Valor, /0,00$/);
     assert.equal(report.investments[1].Moeda, 'USD');

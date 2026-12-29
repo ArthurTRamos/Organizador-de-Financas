@@ -198,7 +198,7 @@ export function createApplication(
         byDayRange: summary.byPeriod.map(({ startDate, endDate, expenseCents }) => ({
           fromDay: Number(startDate.slice(8)), toDay: Number(endDate.slice(8)), totalCents: expenseCents,
         })),
-        expenses: transactions.map(({ movementType, ...expense }) => expense),
+        expenses: transactions.map(({ movementType, source, ...expense }) => expense),
       };
     },
     /**
@@ -215,7 +215,7 @@ export function createApplication(
       const bounds = periodBounds(period, date);
       const { transactions, investmentMovements } = await db.readPeriodActivity(userId, bounds);
       const summary = summarizePeriod(period, bounds, transactions, categoryId);
-      return { ...summary, cashFlow: cashFlowFor(summary.totals, investmentMovements) };
+      return { ...summary, cashFlow: cashFlowFor(cashMovementTotals(transactions), investmentMovements) };
     },
     async investmentPortfolio(userId: string, period: Period, date: string): Promise<InvestmentPortfolio> {
       const bounds = periodBounds(period, date);
@@ -223,14 +223,10 @@ export function createApplication(
         db.listInvestments(userId),
         db.readPeriodActivity(userId, bounds),
       ]);
-      const totals = { income: 0n, expense: 0n };
-      for (const transaction of activity.transactions) {
-        totals[transaction.movementType] += BigInt(transaction.amountCents);
-      }
       const reportedValue = investments.reduce((sum, investment) => sum + BigInt(investment.latestValuation?.amountCents ?? 0), 0n);
       return {
         ...bounds, investments, reportedValueCents: reportedValue.toString(),
-        cashFlow: cashFlowFor(toMovementTotals(totals), activity.investmentMovements),
+        cashFlow: cashFlowFor(cashMovementTotals(activity.transactions), activity.investmentMovements),
       };
     },
     async investmentDetails(userId: string, investmentId: string): Promise<InvestmentDetails> {
@@ -332,4 +328,12 @@ function summarizePeriod(
  */
 function toMovementTotals(totals: Record<MovementType, bigint>): MovementTotals {
   return { incomeCents: totals.income.toString(), expenseCents: totals.expense.toString() };
+}
+
+function cashMovementTotals(transactions: Transaction[]): MovementTotals {
+  const totals = { income: 0n, expense: 0n };
+  for (const transaction of transactions) {
+    if (transaction.source !== 'card') totals[transaction.movementType] += BigInt(transaction.amountCents);
+  }
+  return toMovementTotals(totals);
 }

@@ -8,6 +8,7 @@ import { resolve } from 'node:path';
 import { loadEnvFile } from 'node:process';
 import { createApplication } from './application.js';
 import { createHttpApp } from './http.js';
+import { configuredBanks } from './configured-banks.js';
 import { createAccessTokens, createPasswords } from './security.js';
 import { openSqlite } from './sqlite.js';
 
@@ -24,7 +25,9 @@ const tokens = createAccessTokens(Buffer.from(process.env.JWT_SECRET ?? '', 'bas
 const passwords = await createPasswords();
 const databasePath = process.env.DATABASE_PATH || 'data/clara.sqlite';
 const db = await openSqlite(databasePath);
-const app = createHttpApp(createApplication(db, passwords, tokens), { appOrigin, webDirectory });
+const app = createHttpApp(createApplication(db, passwords, tokens), {
+  appOrigin, webDirectory, ...await configuredBanks(process.env, appOrigin, db),
+});
 
 const server = app.listen(port, process.env.HOST ?? '127.0.0.1', () => {
   console.log(`Clara pronta em ${appOrigin}`);

@@ -4,6 +4,7 @@
  */
 
 import { mkdtempSync, rmSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { PrismaBetterSqlite3 } from '@prisma/adapter-better-sqlite3';
@@ -11,8 +12,11 @@ import { PrismaClient, Prisma } from './generated/prisma/client.js';
 import type { Investment, InvestmentMovement, InvestmentValuation, Transaction } from '../shared/contracts.js';
 import { ApplicationError, type Persistence } from './application.js';
 import { migrateDatabase } from './migrate.js';
+import type { CardExpenseStore, CardSource } from './card-expenses.js';
+import { createBankStore, type BankStore } from './bank-store.js';
 
-type TransactionWithCategory = Prisma.TransactionGetPayload<{ include: { category: true } }>;
+const transactionRelations = { category: true, cardLinks: { take: 1, select: { cardId: true } } } as const;
+type TransactionWithCategory = Prisma.TransactionGetPayload<{ include: { category: true } }> & { cardLinks?: Array<{ cardId: string }> };
 const publicUser = { id: true, name: true, email: true } as const;
 
 /**
@@ -28,6 +32,7 @@ function toTransaction(row: TransactionWithCategory): Transaction {
     occurredOn: row.occurredOn,
     description: row.description,
     category: { id: row.category.id, name: row.category.name },
+    ...(row.cardLinks?.length && { source: 'card' as const }),
   };
 }
 
@@ -65,7 +70,7 @@ const latestValuation = { orderBy: { valuedOn: 'desc' }, take: 1 } as const;
  * @param path Caminho do banco. :memory: cria um arquivo temporário removido ao fechar.
  * @returns Adaptador de persistência e operação para liberar a conexão.
  */
-export async function openSqlite(path: string): Promise<Persistence & { close(): Promise<void> }> {
+export async function openSqlite(path: string): Promise<Persistence & CardExpenseStore & { banks: BankStore; close(): Promise<void> }> {
   // O CLI de migrations usa outra conexão. Um arquivo temporário permite compartilhar a base efêmera.
   const temporary = path === ':memory:' ? mkdtempSync(join(tmpdir(), 'clara-db-')) : undefined;
   const databasePath = temporary ? join(temporary, 'test.sqlite') : resolve(path);
@@ -85,10 +90,19 @@ export async function openSqlite(path: string): Promise<Persistence & { close():
   const periodTransactions = (userId: string, startDate: string, endDate: string) => client.transaction.findMany({
     where: { userId, occurredOn: { gte: startDate, lte: endDate } },
     orderBy: [{ occurredOn: 'desc' }, { id: 'desc' }],
-    include: { category: true },
+    include: transactionRelations,
   });
 
+  function confirmedLink(database: Prisma.TransactionClient, source: CardSource) {
+    const { userId, itemId, cardId, sourceKey, externalId } = source;
+    return database.cardExpenseLink.findFirst({
+      where: { userId, itemId, cardId, OR: [{ sourceKey }, { externalId }] },
+      include: { transaction: { include: transactionRelations } },
+    });
+  }
+
   return {
+    banks: createBankStore(client),
     async close() {
       await client.$disconnect();
       if (temporary) rmSync(temporary, { recursive: true, force: true });
@@ -188,6 +202,68 @@ export async function openSqlite(path: string): Promise<Persistence & { close():
         transactions: transactions.map(toTransaction),
         investmentMovements: movements.map(({ kind, amountCents }) => ({ kind, amountCents: Number(amountCents) })),
       };
+    },
+    async cardLinks(userId, itemId, sources) {
+      const cardIds = [...new Set(sources.map(({ cardId }) => cardId))];
+      return cardIds.length ? client.cardExpenseLink.findMany({ where: { userId, itemId, cardId: { in: cardIds } } }) : [];
+    },
+    async cardExpenseCandidates({ source, amountCents }, startDate, endDate) {
+      const rows = await client.transaction.findMany({
+        where: {
+          userId: source.userId, movementType: 'expense', amountCents: BigInt(amountCents),
+          occurredOn: { gte: startDate, lte: endDate },
+          cardLinks: { none: { OR: [{ itemId: { not: source.itemId } }, { cardId: { not: source.cardId } }] } },
+        },
+        orderBy: [{ occurredOn: 'desc' }, { id: 'desc' }],
+        include: transactionRelations,
+      });
+      return rows.map(toTransaction);
+    },
+    async confirmCardExpense({ source, amountCents, occurredOn, description }, choice) {
+      const { userId, itemId, cardId } = source;
+      const amount = BigInt(amountCents);
+      function matched(row: TransactionWithCategory) {
+        if ('transactionId' in choice ? row.id !== choice.transactionId : row.categoryId !== choice.categoryId) {
+          throw new ApplicationError('request_conflict');
+        }
+        return toTransaction(row);
+      }
+      try {
+        return await client.$transaction(async (db) => {
+          const confirmed = await confirmedLink(db, source);
+          if (confirmed) return matched(confirmed.transaction);
+          let expense: TransactionWithCategory | null;
+          if ('transactionId' in choice) {
+            expense = await db.transaction.findFirst({
+              where: {
+                id: choice.transactionId, userId, movementType: 'expense', amountCents: amount,
+                cardLinks: { none: { OR: [{ itemId: { not: itemId } }, { cardId: { not: cardId } }] } },
+              },
+              include: transactionRelations,
+            });
+            if (!expense) return undefined;
+          } else {
+            const category = await db.category.findUnique({ where: { id_kind: { id: choice.categoryId, kind: 'expense' } } });
+            if (!category) return undefined;
+            const account = await db.account.findFirst({ where: { userId, isDefault: 1 }, select: { id: true } });
+            if (!account) throw new ApplicationError('default_account_missing');
+            expense = await db.transaction.create({
+              data: {
+                id: randomUUID(), userId, accountId: account.id, categoryId: category.id,
+                movementType: 'expense', amountCents: amount, occurredOn, description: description || null,
+              },
+              include: transactionRelations,
+            });
+          }
+          await db.cardExpenseLink.create({ data: { ...source, transactionId: expense.id } });
+          return { ...toTransaction(expense), source: 'card' as const };
+        });
+      } catch (error) {
+        if (!isUniqueConflict(error)) throw error;
+        const confirmed = await confirmedLink(client, source);
+        if (!confirmed) throw error;
+        return matched(confirmed.transaction);
+      }
     },
     async findInvestment(userId, id) {
       const investment = await client.investment.findUnique({ where: { userId_id: { userId, id } } });

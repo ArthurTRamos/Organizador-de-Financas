@@ -8,6 +8,7 @@ import type { PeriodSummary, Transaction, TransactionCategory } from '../../shar
 import { isUnauthorized, messageFor, request } from './api.js';
 import { CashFlowTotals } from './CashFlowTotals.js';
 import { DashboardCharts } from './DashboardCharts.js';
+import { ConnectedDashboard } from './OpenFinanceSections.js';
 import { PeriodSelector, type PeriodSelection } from './PeriodSelector.js';
 import { TransactionDialog } from './TransactionDialog.js';
 import { formatDay, formatMoney } from './format.js';
@@ -30,7 +31,7 @@ function TransactionList({ transactions }: { transactions: Transaction[] }) {
         {transactions.map((entry) => (
           <li key={entry.id}>
             <strong className="transaction-name">{entry.description || entry.category.name}</strong>
-            <span className="transaction-category muted">{entry.category.name}</span>
+            <span className="transaction-category muted">{entry.category.name}{entry.source === 'card' && ' · Cartão'}</span>
             <time className="transaction-date muted" dateTime={entry.occurredOn}>{formatDay(entry.occurredOn)}</time>
             <span className={`transaction-value ${entry.movementType}`}>
               {entry.movementType === 'income' ? '+' : '−'} {formatMoney(entry.amountCents)}
@@ -206,6 +207,13 @@ export function DashboardScreen({ period, date, onPeriodChange, onDateChange, on
             )}
           </div>
         )}
+        <ConnectedDashboard period={period} date={date} categories={categories} onSessionEnd={onSessionEnd} onConfirmed={(expense) => {
+          clearSummary();
+          onDateChange(expense.occurredOn);
+          setCategoryId('');
+          setRefresh((version) => version + 1);
+          setSuccess('Despesa do cartão confirmada.');
+        }} />
       </main>
       {dialogOpen && (
         <TransactionDialog categories={categories} categoryError={categoryError} onRetryCategories={retryCategories}

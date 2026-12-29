@@ -1,0 +1,225 @@
+import { lazy, Suspense, useEffect, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router';
+import type { ConnectEventPayload } from 'react-pluggy-connect';
+import type { BankConnection, BankConnectSession } from '../../shared/open-finance.js';
+import { ApiError, isUnauthorized, messageFor, request } from './api.js';
+
+const PluggyConnect = lazy(() => import('react-pluggy-connect').then(({ PluggyConnect }) => ({ default: PluggyConnect })));
+
+function connectionLabel(connection: BankConnection) {
+  if (connection.lifecycle === 'disconnecting') return 'Desconexão pendente';
+  if (connection.executionStatus === 'USER_AUTHORIZATION_REVOKED' ||
+    connection.executionStatus === 'USER_AUTHORIZATION_EXPIRED') return 'Autorização precisa ser renovada';
+  switch (connection.status) {
+    case 'UPDATED': return 'Conectado';
+    case 'UPDATING': return 'Aguardando dados do banco';
+    case 'WAITING_USER_ACTION':
+    case 'WAITING_USER_INPUT': return 'Aguardando autorização';
+    case 'LOGIN_ERROR':
+    case 'OUTDATED': return 'Precisa de atenção';
+    default: return 'Aguardando atualização';
+  }
+}
+
+export function BanksScreen({ onSessionEnd }: { onSessionEnd: () => void }) {
+  const [params, setParams] = useSearchParams();
+  const attemptId = params.get('conexao');
+  const [connections, setConnections] = useState<BankConnection[]>();
+  const [sandbox, setSandbox] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
+  const [session, setSession] = useState<BankConnectSession>();
+  const [disconnect, setDisconnect] = useState<BankConnection>();
+  const [deleting, setDeleting] = useState(false);
+  const [reload, setReload] = useState(0);
+  const registered = useRef<string | null>(null);
+  const registering = useRef<Promise<BankConnection> | null>(null);
+  const dialog = useRef<HTMLDialogElement>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    request<{ connections: BankConnection[]; includeSandbox: boolean }>('/banks', { signal: controller.signal })
+      .then((data) => {
+        if (!controller.signal.aborted) {
+          setConnections(data.connections);
+          setSandbox(data.includeSandbox);
+        }
+      }).catch((failure: unknown) => {
+        if (controller.signal.aborted) return;
+        if (isUnauthorized(failure)) onSessionEnd();
+        else setError(messageFor(failure));
+      });
+    return () => controller.abort();
+  }, [reload, onSessionEnd]);
+
+  useEffect(() => {
+    if (!attemptId || session) return;
+    const controller = new AbortController();
+    let timer: ReturnType<typeof setTimeout>;
+    let retries = 0;
+
+    async function resume() {
+      try {
+        const { connection } = await request<{ connection: BankConnection | null }>(
+          '/banks/connect/' + encodeURIComponent(attemptId!), { signal: controller.signal },
+        );
+        if (controller.signal.aborted) return;
+        if (connection?.status === 'UPDATED') {
+          setNotice(connection.institution + ' conectado.');
+          setReload((value) => value + 1);
+          setParams({}, { replace: true });
+          return;
+        }
+        setNotice(connection ? connectionLabel(connection) + '.' : 'Aguardando confirmação da Pluggy.');
+        if (retries++ < 5) timer = setTimeout(resume, 4000);
+      } catch (failure) {
+        if (controller.signal.aborted) return;
+        if (isUnauthorized(failure)) onSessionEnd();
+        else if (failure instanceof ApiError && failure.status === 404) {
+          setNotice('Esta tentativa de conexão não está mais disponível.');
+          setParams({}, { replace: true });
+        } else setError(messageFor(failure));
+      }
+    }
+    void resume();
+    return () => { controller.abort(); clearTimeout(timer); };
+  }, [attemptId, session, onSessionEnd, setParams]);
+
+  useEffect(() => {
+    if (disconnect) dialog.current?.showModal();
+  }, [disconnect]);
+
+  async function start(itemId?: string) {
+    setLoading(true);
+    setError('');
+    setNotice('');
+    try {
+      const opened = await request<BankConnectSession>('/banks/connect', { body: itemId ? { itemId } : {} });
+      registered.current = null;
+      registering.current = null;
+      setSession(opened);
+      setParams({ conexao: opened.id }, { replace: true });
+    } catch (failure) {
+      if (isUnauthorized(failure)) onSessionEnd();
+      else setError(messageFor(failure));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  function record(itemId: string) {
+    if (!session) return Promise.reject(new Error('Sessão de conexão encerrada.'));
+    if (registering.current) return registering.current;
+    const pending = request<BankConnection>('/banks/connect/' + session.id, { body: { itemId } });
+    registering.current = pending;
+    void pending.then(() => {
+      registered.current = itemId;
+      setReload((value) => value + 1);
+    }).catch(() => {}).finally(() => {
+      if (registering.current === pending) registering.current = null;
+    });
+    return pending;
+  }
+
+  function onEvent(event: ConnectEventPayload) {
+    if (event.event !== 'ITEM_RESPONSE' || !event.item?.id || registered.current) return;
+    void record(event.item.id).catch(() => {});
+  }
+
+  async function success(itemId: string) {
+    try {
+      if (registering.current) await registering.current;
+      const bank = await record(itemId);
+      setSession(undefined);
+      if (bank.status === 'UPDATED') setParams({}, { replace: true });
+      setNotice(bank.status === 'UPDATED' ? bank.institution + ' conectado.' : connectionLabel(bank) + '.');
+    } catch (failure) {
+      if (isUnauthorized(failure)) onSessionEnd();
+      else setError(messageFor(failure));
+      setSession(undefined);
+    }
+  }
+
+  async function disconnectBank() {
+    if (!disconnect || deleting) return;
+    setDeleting(true);
+    setError('');
+    try {
+      await request<void>('/banks/' + encodeURIComponent(disconnect.itemId), { method: 'DELETE' });
+      setNotice(disconnect.institution + ' desconectado.');
+    } catch (failure) {
+      if (isUnauthorized(failure)) onSessionEnd();
+      else setError(messageFor(failure));
+    } finally {
+      setReload((value) => value + 1);
+      setDisconnect(undefined);
+      setDeleting(false);
+    }
+  }
+
+  return <main className="dashboard">
+    <header className="dashboard-header">
+      <div><h1>Bancos</h1><p className="muted">Administre o acesso às suas contas via Pluggy.</p></div>
+      {connections && <button className="button primary" type="button" disabled={loading || Boolean(session)}
+        onClick={() => void start()}>Conectar banco</button>}
+    </header>
+    {sandbox && <p className="feedback">Para usar dados simulados, selecione Sandbox e depois Fluxo Open Finance no widget.</p>}
+    {notice && <p className="feedback success" role="status">{notice}</p>}
+    {error && <p className="feedback error" role="alert">{error}</p>}
+    {!connections && !error && <p role="status">Carregando bancos…</p>}
+    {connections && <section className="panel" aria-labelledby="bank-connections">
+      <h2 id="bank-connections">Conexões</h2>
+      {connections.length ? <ul className="investment-list">{connections.map((bank) => (
+        <li key={bank.itemId}>
+          <div>
+            <strong>{bank.institution}</strong>
+            <p className="muted">{connectionLabel(bank)}{bank.sandbox ? ' · Sandbox' : bank.legacy ? ' · Conexão direta' : ' · Open Finance'}</p>
+            <p className="muted">Atualização em {new Intl.DateTimeFormat('pt-BR', {
+              dateStyle: 'short', timeStyle: 'short', timeZone: 'America/Sao_Paulo',
+            }).format(new Date(bank.updatedAt))}</p>
+            {bank.legacy && bank.status !== 'UPDATED' && <p>Renove a autorização no MeuPluggy.</p>}
+          </div>
+          <div className="investment-actions">
+            {!bank.legacy && bank.lifecycle === 'active' && (!bank.sandbox || sandbox) && (
+              <button type="button" className="button secondary" disabled={loading || Boolean(session)}
+                onClick={() => void start(bank.itemId)}>Reconectar</button>
+            )}
+            <button type="button" className="button secondary" onClick={() => setDisconnect(bank)}>
+              {bank.lifecycle === 'disconnecting' ? 'Tentar desconectar novamente' : 'Desconectar'}
+            </button>
+          </div>
+        </li>
+      ))}</ul> : <p>Nenhum banco conectado.</p>}
+    </section>}
+    {session && (
+      <Suspense fallback={<p role="status">Carregando Pluggy Connect…</p>}>
+        <PluggyConnect
+          connectToken={session.accessToken} includeSandbox={session.includeSandbox}
+          countries={['BR']} connectorIds={session.updateItem ? undefined : session.connectorIds} updateItem={session.updateItem}
+          onEvent={onEvent}
+          onSuccess={({ item }) => success(item.id)}
+          onClose={() => {
+            setSession(undefined);
+            if (!registered.current && !registering.current) setParams({}, { replace: true });
+          }}
+          onError={() => {
+            setError('A Pluggy não conseguiu concluir a conexão. Confira a autorização e tente novamente.');
+          }}
+        />
+      </Suspense>
+    )}
+    {disconnect && <dialog ref={dialog} className="transaction-dialog" aria-labelledby="disconnect-title" onCancel={(event) => {
+      event.preventDefault();
+      if (!deleting) setDisconnect(undefined);
+    }}>
+      <header className="dialog-header"><h2 id="disconnect-title">Desconectar {disconnect.institution}?</h2></header>
+      <p>O acesso a esta conexão será revogado. As despesas já registradas continuam no histórico.</p>
+      <div className="dialog-actions">
+        <button type="button" className="button secondary" disabled={deleting} onClick={() => setDisconnect(undefined)}>Cancelar</button>
+        <button type="button" className="button primary" disabled={deleting}
+          onClick={() => void disconnectBank()}>Confirmar desconexão</button>
+      </div>
+    </dialog>}
+  </main>;
+}

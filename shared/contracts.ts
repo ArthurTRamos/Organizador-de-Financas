@@ -44,6 +44,7 @@ export interface Expense {
 
 export interface Transaction extends Expense {
   movementType: MovementType;
+  source?: 'card';
 }
 
 export const PERIODS = ['day', 'week', 'month', 'year'] as const;

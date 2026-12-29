@@ -419,7 +419,8 @@ for (const version of [1, 2]) {
       try {
         const history = migrated.prepare('SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL ORDER BY migration_name').all();
         assert.deepEqual(history.map(({ migration_name }) => migration_name),
-          ['001_initial', '002_income_categories', '003_align_prisma_types', '004_manual_investments']);
+          ['001_initial', '002_income_categories', '003_align_prisma_types', '004_manual_investments', '005_open_finance_card_links',
+            '006_repair_card_expense_links', '007_bank_connections']);
       } finally {
         migrated.close();
       }
@@ -428,3 +429,44 @@ for (const version of [1, 2]) {
     }
   });
 }
+
+test('repara banco com a migration 005 registrada e a tabela de vínculos ausente', async () => {
+  const directory = mkdtempSync(join(tmpdir(), 'clara-card-repair-'));
+  const dbPath = join(directory, 'repair.sqlite');
+  try {
+    const db = await openSqlite(dbPath);
+    try {
+      await db.createUserWithDefaultAccount({ id: 'ana', name: 'Ana', email: 'ana@example.test' }, 'hash', 'conta');
+      await db.saveTransaction('ana', 'conta', {
+        id: 'despesa-1', movementType: 'expense', amountCents: 12000, occurredOn: '2026-12-01',
+        description: null, category: { id: 'outros', name: 'Outros' },
+      }, null);
+    } finally {
+      await db.close();
+    }
+
+    const broken = new DatabaseSync(dbPath);
+    try {
+      broken.exec(`
+        DROP TABLE card_expense_links;
+        DROP INDEX transactions_user_id_id_key;
+        DELETE FROM _prisma_migrations WHERE migration_name = '006_repair_card_expense_links';
+      `);
+    } finally {
+      broken.close();
+    }
+
+    const repaired = await openSqlite(dbPath);
+    try {
+      const activity = await repaired.readPeriodActivity('ana', { startDate: '2026-12-01', endDate: '2026-12-31' });
+      assert.deepEqual(activity.transactions.map(({ id, amountCents }) => [id, amountCents]), [['despesa-1', 12000]]);
+      assert.deepEqual(await repaired.cardLinks('ana', 'item', [{
+        userId: 'ana', itemId: 'item', cardId: 'cartao', sourceKey: 'pluggy:compra', externalId: 'compra',
+      }]), []);
+    } finally {
+      await repaired.close();
+    }
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

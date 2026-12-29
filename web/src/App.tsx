@@ -4,10 +4,11 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { Link, Navigate, Outlet, Route, Routes, useNavigate } from 'react-router';
+import { Link, Navigate, Outlet, Route, Routes, useLocation, useNavigate } from 'react-router';
 import { dateInSaoPaulo, type Period, type User } from '../../shared/contracts.js';
 import { AppHeader } from './AppHeader.js';
 import { AuthScreen, Brand } from './AuthScreen.js';
+import { BanksScreen } from './BanksScreen.js';
 import { DashboardScreen } from './DashboardScreen.js';
 import { InvestmentDetailsScreen, InvestmentsScreen } from './InvestmentsScreen.js';
 import { isUnauthorized, messageFor, request } from './api.js';
@@ -23,6 +24,7 @@ export function App() {
   const [period, setPeriod] = useState<Period>('month');
   const [date, setDate] = useState(dateInSaoPaulo);
   const navigate = useNavigate();
+  const location = useLocation();
 
   useEffect(() => {
     const controller = new AbortController();
@@ -61,6 +63,9 @@ export function App() {
   }
 
   const destination = user ? '/visao-geral' : '/entrar';
+  const entryQuery = new URLSearchParams(location.search);
+  const resume = entryQuery.get('conexao');
+  const bankReturn = resume && /^[0-9a-f-]{36}$/i.test(resume) ? '?conexao=' + encodeURIComponent(resume) : '';
   const periodSelection = { period, date, onPeriodChange: setPeriod, onDateChange: setDate };
   return (
     <Routes>
@@ -68,15 +73,16 @@ export function App() {
       <Route path="/cadastro" element={user ? <Navigate to={destination} replace /> : (
         <AuthScreen key="register" mode="register" onLogin={setUser} />
       )} />
-      <Route path="/entrar" element={user ? <Navigate to={destination} replace /> : (
+      <Route path="/entrar" element={user ? <Navigate to={entryQuery.get('retorno') === 'bancos' ? '/bancos' + bankReturn : destination} replace /> : (
         <AuthScreen key="login" mode="login" onLogin={setUser} />
       )} />
       <Route element={user ? (
         <><AppHeader user={user} onSessionEnd={endSession} /><Outlet /></>
-      ) : <Navigate to="/entrar" replace />}>
+      ) : <Navigate to={location.pathname === '/bancos' ? '/entrar?retorno=bancos' + (bankReturn && '&' + bankReturn.slice(1)) : '/entrar'} replace />}>
         <Route path="/visao-geral" element={<DashboardScreen {...periodSelection} onSessionEnd={endSession} />} />
         <Route path="/investimentos" element={<InvestmentsScreen {...periodSelection} onSessionEnd={endSession} />} />
         <Route path="/investimentos/:investmentId" element={<InvestmentDetailsScreen onSessionEnd={endSession} />} />
+        <Route path="/bancos" element={<BanksScreen onSessionEnd={endSession} />} />
       </Route>
       <Route path="*" element={(
         <main className="initial-screen">
