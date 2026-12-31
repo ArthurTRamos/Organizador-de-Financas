@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { resolveBankDisplay } from '../shared/banks.js';
 import type { ConnectedResult } from '../shared/open-finance.js';
 import type { DateRange } from '../shared/contracts.js';
 import { createBankConnections, type BankConnections } from './bank-connections.js';
@@ -31,7 +32,9 @@ export function createBankReads(client: PluggyClient, banks: BankConnections, st
     const results = entries.flatMap((entry) =>
       entry.status === 'fulfilled' && stillActive.has(entry.value.bank.itemId) ? [entry.value] : []);
     const unavailableConnections = entries.flatMap((entry, index) =>
-      entry.status === 'rejected' && stillActive.has(connected[index].itemId) ? [connected[index].institution] : []);
+      entry.status === 'rejected' && stillActive.has(connected[index].itemId)
+        ? [resolveBankDisplay(connected[index].institution, connected[index].bankKey).displayName]
+        : []);
     if (!stillActive.size) throw new OpenFinanceError(404, 'open_finance_unavailable', 'Dados conectados indisponíveis.');
     if (!results.length) throw new PluggyCheckError('Não foi possível ler os dados conectados.');
     return {
@@ -50,16 +53,23 @@ export function createBankReads(client: PluggyClient, banks: BankConnections, st
   return {
     async positions(userId, refresh) {
       const { results, ...status } = await read(userId, (bank) => reader(bank).positions(userId, refresh));
+      const resolved = results.map(({ bank, result }) => ({
+        bank,
+        result,
+        display: resolveBankDisplay(result.data.institution, bank.bankKey),
+      }));
       return {
         ...status,
         data: {
-          institution: results.length === 1 ? results[0].result.data.institution : 'Pluggy',
-          connectionStatus: results.length === 1 ? results[0].result.data.connectionStatus : 'MULTIPLE',
-          accounts: results.flatMap(({ bank, result }) => result.data.accounts.map((account) => ({
-            ...account, connectionId: bank.itemId, sourceInstitution: result.data.institution, sandbox: bank.sandbox,
+          institution: resolved.length === 1 ? resolved[0].display.displayName : 'Pluggy',
+          connectionStatus: resolved.length === 1 ? resolved[0].result.data.connectionStatus : 'MULTIPLE',
+          accounts: resolved.flatMap(({ bank, result, display }) => result.data.accounts.map((account) => ({
+            ...account, connectionId: bank.itemId, sourceInstitution: display.displayName,
+            bankKey: display.bankKey, sandbox: bank.sandbox,
           }))),
-          investments: results.flatMap(({ bank, result }) => result.data.investments.map((investment) => ({
-            ...investment, connectionId: bank.itemId, sourceInstitution: result.data.institution, sandbox: bank.sandbox,
+          investments: resolved.flatMap(({ bank, result, display }) => result.data.investments.map((investment) => ({
+            ...investment, connectionId: bank.itemId, sourceInstitution: display.displayName,
+            bankKey: display.bankKey, sandbox: bank.sandbox,
           }))),
         },
       };
@@ -68,10 +78,14 @@ export function createBankReads(client: PluggyClient, banks: BankConnections, st
       const { results, ...status } = await read(userId, (bank) => reader(bank).cardMovements(userId, range, refresh));
       return {
         ...status,
-        data: results.flatMap(({ bank, result }) => result.data.map((movement) => ({
-          ...movement, connectionId: bank.itemId, sourceInstitution: bank.institution, sandbox: bank.sandbox,
-          canConfirm: !bank.sandbox && movement.canConfirm,
-        }))).sort((a, b) => b.postedOn.localeCompare(a.postedOn) || a.id.localeCompare(b.id)),
+        data: results.flatMap(({ bank, result }) => {
+          const display = resolveBankDisplay(bank.institution, bank.bankKey);
+          return result.data.map((movement) => ({
+            ...movement, connectionId: bank.itemId, sourceInstitution: display.displayName,
+            bankKey: display.bankKey, sandbox: bank.sandbox,
+            canConfirm: !bank.sandbox && movement.canConfirm,
+          }));
+        }).sort((a, b) => b.postedOn.localeCompare(a.postedOn) || a.id.localeCompare(b.id)),
       };
     },
     async review(userId, id, connectionId) {

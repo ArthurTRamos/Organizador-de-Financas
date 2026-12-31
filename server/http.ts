@@ -7,6 +7,7 @@ import express from 'express';
 import type { CookieOptions, ErrorRequestHandler, Request, RequestHandler } from 'express';
 import { rateLimit } from 'express-rate-limit';
 import { z } from 'zod';
+import { BANK_CATALOG_KEYS } from '../shared/banks.js';
 import { INVESTMENT_MOVEMENT_TYPES, MAX_AMOUNT_CENTS, MAX_DESCRIPTION, MIN_PASSWORD, MOVEMENT_TYPES, PERIODS } from '../shared/contracts.js';
 import { ApplicationError, SESSION_SECONDS } from './application.js';
 import type { Application, FailureCode } from './application.js';
@@ -31,6 +32,8 @@ const date = z.string().regex(/^(?!0000)\d{4}-(0[1-9]|1[0-2])-(0[1-9]|[12]\d|3[0
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value;
 });
 const categoryId = z.string().min(1).max(64);
+const bankItemId = z.uuid();
+const bankKeySchema = z.enum(BANK_CATALOG_KEYS).nullable();
 const movementType = z.enum(MOVEMENT_TYPES);
 const transactionBody = z.strictObject({
   movementType: movementType.optional(),
@@ -38,14 +41,25 @@ const transactionBody = z.strictObject({
   occurredOn: date,
   categoryId,
   description: z.string().trim().max(MAX_DESCRIPTION).optional(),
+  bankItemId: bankItemId.nullable().optional(),
 });
 const month = z.string().regex(/^(?!0000)\d{4}-(0[1-9]|1[0-2])$/).optional();
-const dashboardQuery = z.strictObject({ period: z.enum(PERIODS), date, categoryId: categoryId.optional() });
+const dashboardQuery = z.strictObject({
+  period: z.enum(PERIODS), date, categoryId: categoryId.optional(), bankItemId: bankItemId.optional(),
+});
 const categoryKind = z.enum([...MOVEMENT_TYPES, 'all']).optional();
+const categoryBody = z.strictObject({
+  name: z.string().trim().min(1).max(60),
+  kind: movementType,
+});
 const requestId = z.string().regex(/^[a-f0-9]{32}$/).optional();
 const pathId = z.string();
 const investmentPeriod = dashboardQuery.omit({ categoryId: true });
-const importBody = z.strictObject({ itemId: z.string().trim().toLowerCase().pipe(z.uuid()) });
+const importBody = z.strictObject({
+  itemId: z.string().trim().toLowerCase().pipe(z.uuid()),
+  bankKey: bankKeySchema.optional(),
+});
+const bankKeyBody = z.strictObject({ bankKey: bankKeySchema });
 const cardConfirmation = z.strictObject({
   connectionId: z.uuid().optional(),
   choice: z.union([z.strictObject({ categoryId }), z.strictObject({ transactionId: z.string().min(1).max(100) })]),
@@ -59,6 +73,7 @@ const investmentBody = z.strictObject({
   name: z.string().trim().min(1).max(100),
   institution: z.string().trim().min(1).max(100),
   kind: z.string().trim().min(1).max(100),
+  bankItemId: bankItemId.nullable().optional(),
   initialValuation: valuationBody.optional(),
 });
 const investmentMovementBody = z.strictObject({
@@ -73,6 +88,9 @@ const responses: Record<FailureCode, [number, string]> = {
   invalid_credentials: [401, 'E-mail ou senha inválidos.'],
   unauthorized: [401, 'Entre na sua conta para continuar.'],
   invalid_category: [422, 'Selecione uma categoria válida para a operação.'],
+  category_exists: [409, 'Já existe uma categoria com esse nome.'],
+  category_not_found: [404, 'Categoria não encontrada.'],
+  invalid_bank: [422, 'Selecione um banco conectado válido.'],
   request_conflict: [409, 'Esta solicitação já foi usada com outros dados.'],
   investment_not_found: [404, 'Registro de investimento não encontrado.'],
   valuation_date_conflict: [409, 'Já existe uma posição nesta data. Edite a posição registrada.'],
@@ -166,8 +184,18 @@ export function createHttpApp(
 
   api.get('/categories', requireAuth, async (req, res) => {
     const kind = categoryKind.parse(req.query.movementType);
-    const categories = await application.listCategories(kind === 'all' ? undefined : kind ?? 'expense');
+    const categories = await application.listCategories(res.locals.user.id, kind === 'all' ? undefined : kind ?? 'expense');
     res.json(kind ? categories : categories.map(({ id, name }) => ({ id, name })));
+  });
+
+  api.post('/categories', requireAuth, async (req, res) => {
+    const category = await application.createCategory(res.locals.user.id, categoryBody.parse(req.body));
+    res.status(201).json(category);
+  });
+
+  api.delete('/categories/:id', requireAuth, async (req, res) => {
+    await application.deleteCategory(res.locals.user.id, pathId.parse(req.params.id));
+    res.status(204).end();
   });
 
   api.post('/transactions', requireAuth, async (req, res) => {
@@ -181,17 +209,19 @@ export function createHttpApp(
 
   api.get('/dashboard', requireAuth, async (req, res) => {
     const query = req.query;
-    if (query.period === undefined && query.date === undefined && query.categoryId === undefined) {
+    if (query.period === undefined && query.date === undefined && query.categoryId === undefined && query.bankItemId === undefined) {
       res.json(await application.dashboard(res.locals.user.id, month.parse(query.month)));
       return;
     }
     const filters = dashboardQuery.parse(query);
-    res.json(await application.periodSummary(res.locals.user.id, filters.period, filters.date, filters.categoryId));
+    res.json(await application.periodSummary(
+      res.locals.user.id, filters.period, filters.date, filters.categoryId, filters.bankItemId,
+    ));
   });
 
   api.get('/investments', requireAuth, async (req, res) => {
-    const { period, date } = investmentPeriod.parse(req.query);
-    res.json(await application.investmentPortfolio(res.locals.user.id, period, date));
+    const { period, date, bankItemId: selectedBank } = investmentPeriod.parse(req.query);
+    res.json(await application.investmentPortfolio(res.locals.user.id, period, date, selectedBank));
   });
 
   api.post('/investments', requireAuth, async (req, res) => {
@@ -278,8 +308,12 @@ export function createHttpApp(
       res.json(await banks.previewImport(res.locals.user.id, itemId));
     });
     api.post('/banks/import', requireAuth, async (req, res) => {
-      const { itemId } = importBody.parse(req.body);
-      res.json(await banks.importConnection(res.locals.user.id, itemId));
+      const { itemId, bankKey } = importBody.parse(req.body);
+      res.json(await banks.importConnection(res.locals.user.id, itemId, bankKey));
+    });
+    api.patch('/banks/:itemId', requireAuth, async (req, res) => {
+      const { bankKey } = bankKeyBody.parse(req.body);
+      res.json(await banks.setBankKey(res.locals.user.id, z.uuid().parse(req.params.itemId), bankKey));
     });
     api.post('/banks/connect', requireAuth, async (req, res) => {
       const { itemId } = z.strictObject({ itemId: z.uuid().optional() }).parse(req.body);

@@ -256,7 +256,7 @@ test('cadastro, JWT, lançamentos, filtros de período e persistência', async (
   const reopened = await openSqlite(dbPath);
   try {
     assert.equal((await reopened.listTransactions(user.id, { startDate: '2026-12-01', endDate: '2026-12-31' })).length, 3);
-    assert.equal((await reopened.listCategories()).length, 12);
+    assert.equal((await reopened.listCategories(user.id)).length, 12);
     const otherUser = await second.response.json();
     const otherAccountId = await reopened.findDefaultAccountId(otherUser.id);
     assert(otherAccountId);
@@ -402,9 +402,9 @@ for (const version of [1, 2]) {
       for (let reopening = 0; reopening < 2; reopening += 1) {
         const db = await openSqlite(dbPath);
         try {
-          assert.equal((await db.listCategories()).length, 12);
-          assert.equal((await db.findCategory('outros'))?.kind, 'expense');
-          assert.equal((await db.findCategory('outros-entrada'))?.kind, 'income');
+          assert.equal((await db.listCategories('ana')).length, 12);
+          assert.equal((await db.findCategory('outros', 'ana'))?.kind, 'expense');
+          assert.equal((await db.findCategory('outros-entrada', 'ana'))?.kind, 'income');
           assert.equal((await db.findSessionUser('session-1', 'ana', 3999999999))?.email, 'ana@example.test');
           assert.equal(await db.findSessionUser('session-1', 'ana', 4000000000), undefined);
           const [income, expense] = await db.listTransactions('ana', { startDate: '2026-12-01', endDate: '2026-12-31' });
@@ -420,7 +420,7 @@ for (const version of [1, 2]) {
         const history = migrated.prepare('SELECT migration_name FROM _prisma_migrations WHERE finished_at IS NOT NULL ORDER BY migration_name').all();
         assert.deepEqual(history.map(({ migration_name }) => migration_name),
           ['001_initial', '002_income_categories', '003_align_prisma_types', '004_manual_investments', '005_open_finance_card_links',
-            '006_repair_card_expense_links', '007_bank_connections']);
+            '006_repair_card_expense_links', '007_bank_connections', '008_bank_origins', '009_custom_categories']);
       } finally {
         migrated.close();
       }
@@ -469,4 +469,63 @@ test('repara banco com a migration 005 registrada e a tabela de vínculos ausent
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test('categorias personalizadas isolam usuários, preservam histórico e permitem ocultar padrões', async ({ request, localApi }) => {
+  const { baseURL: api, origin } = localApi;
+  const password = 'uma senha de teste longa';
+  async function login(email: string, name: string) {
+    assert.equal((await request.post(`${api}/auth/register`, {
+      headers: { Origin: origin }, data: { name, email, password },
+    })).status(), 201);
+    const res = await request.post(`${api}/auth/login`, {
+      headers: { Origin: origin }, data: { email, password },
+    });
+    assert.equal(res.status(), 200);
+    return { Origin: origin, Cookie: res.headers()['set-cookie'].split(';')[0] };
+  }
+  const alice = await login('alice-cat@example.test', 'Alice');
+  const bob = await login('bob-cat@example.test', 'Bob');
+
+  const createdRes = await request.post(`${api}/categories`, {
+    headers: alice, data: { name: 'Pets', kind: 'expense' },
+  });
+  assert.equal(createdRes.status(), 201);
+  const pets = await createdRes.json();
+  assert.equal(pets.name, 'Pets');
+  assert.equal(pets.kind, 'expense');
+  assert.equal(pets.custom, true);
+
+  assert.equal((await request.post(`${api}/categories`, {
+    headers: alice, data: { name: 'pets', kind: 'expense' },
+  })).status(), 409);
+
+  const bobList = await (await request.get(`${api}/categories?movementType=expense`, { headers: bob })).json();
+  assert(!bobList.some((c: { id: string }) => c.id === pets.id));
+  assert.equal((await request.delete(`${api}/categories/${pets.id}`, { headers: bob })).status(), 404);
+
+  assert.equal((await request.post(`${api}/transactions`, {
+    headers: alice,
+    data: { movementType: 'expense', amountCents: 3500, occurredOn: '2026-12-10', categoryId: pets.id, description: 'Ração' },
+  })).status(), 201);
+
+  assert.equal((await request.delete(`${api}/categories/${pets.id}`, { headers: alice })).status(), 204);
+  const aliceAfter = await (await request.get(`${api}/categories?movementType=expense`, { headers: alice })).json();
+  assert(!aliceAfter.some((c: { id: string }) => c.id === pets.id));
+
+  const summary = await (await request.get(`${api}/dashboard?period=month&date=2026-12-10`, { headers: alice })).json();
+  assert.equal(summary.totals.expenseCents, '3500');
+  assert.equal(summary.transactions[0].category.name, 'Pets');
+
+  assert.equal((await request.delete(`${api}/categories/agua`, { headers: alice })).status(), 204);
+  const aliceExpense = await (await request.get(`${api}/categories?movementType=expense`, { headers: alice })).json();
+  const bobExpense = await (await request.get(`${api}/categories?movementType=expense`, { headers: bob })).json();
+  assert(!aliceExpense.some((c: { id: string }) => c.id === 'agua'));
+  assert(bobExpense.some((c: { id: string }) => c.id === 'agua'));
+
+  const restored = await request.post(`${api}/categories`, {
+    headers: alice, data: { name: 'Água', kind: 'expense' },
+  });
+  assert.equal(restored.status(), 201);
+  assert.equal((await restored.json()).id, 'agua');
 });

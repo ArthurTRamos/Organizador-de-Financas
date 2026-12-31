@@ -1,7 +1,7 @@
 import { Prisma, type PrismaClient } from './generated/prisma/client.js';
 
 type BankMetadata = {
-  userId: string; itemId: string; institution: string; status: string;
+  userId: string; itemId: string; institution: string; bankKey?: string | null; status: string;
   executionStatus: string | null; sandbox: boolean; updatedAt: Date;
 };
 
@@ -56,6 +56,14 @@ export function createBankStore(db: PrismaClient) {
       institution: string; status: string; executionStatus: string | null; updatedAt: Date;
     }) {
       await db.bankConnection.updateMany({ where: { userId, itemId, lifecycle: 'active' }, data });
+    },
+    async updateBankKey(userId: string, itemId: string, bankKey: string | null) {
+      const { count } = await db.bankConnection.updateMany({
+        where: { userId, itemId, lifecycle: { in: ['active', 'disconnecting'] } },
+        data: { bankKey },
+      });
+      if (!count) return null;
+      return db.bankConnection.findFirst({ where: { userId, itemId } });
     },
     async disconnecting(userId: string, itemId: string) {
       const { count } = await db.bankConnection.updateMany({

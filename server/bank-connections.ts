@@ -1,5 +1,6 @@
 import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { z } from 'zod';
+import { resolveBankDisplay } from '../shared/banks.js';
 import type { BankConnection, BankConnectSession } from '../shared/open-finance.js';
 import type { BankStore } from './bank-store.js';
 import { OpenFinanceError } from './open-finance.js';
@@ -16,8 +17,10 @@ function unavailable() {
 
 function publicBank(row: ConnectionRow): BankConnection {
   const { itemId, institution, status, executionStatus, sandbox, legacy, updatedAt, lifecycle } = row;
+  const resolved = resolveBankDisplay(institution, row.bankKey);
   return {
-    itemId, institution, status, executionStatus, sandbox, legacy, updatedAt: updatedAt.toISOString(),
+    itemId, institution, bankKey: resolved.bankKey, displayName: resolved.displayName,
+    status, executionStatus, sandbox, legacy, updatedAt: updatedAt.toISOString(),
     lifecycle: lifecycle === 'disconnecting' ? 'disconnecting' : 'active',
   };
 }
@@ -97,7 +100,7 @@ export function createBankConnections(client: PluggyClient, store: BankStore, op
       ({ isSandbox: sandbox, isOpenFinance: openFinance } = details);
     }
     const candidate = {
-      userId, itemId, ...itemMetadata(item, clock()),
+      userId, itemId, ...itemMetadata(item, clock()), bankKey: null,
       sandbox, legacy: !openFinance, lifecycle: 'active',
     };
     checkImportAccess(userId, candidate);
@@ -164,17 +167,38 @@ export function createBankConnections(client: PluggyClient, store: BankStore, op
           }
         }
       }));
-      return { connections: (await store.list(userId)).map(publicBank), includeSandbox };
+      return {
+        connections: (await store.list(userId)).map(publicBank)
+          .sort((a, b) => a.displayName.localeCompare(b.displayName, 'pt-BR') || a.itemId.localeCompare(b.itemId)),
+        includeSandbox,
+      };
     },
     async previewImport(userId: string, itemId: string) {
       return publicBank(await prepareImport(userId, itemId));
     },
-    async importConnection(userId: string, itemId: string) {
+    async importConnection(userId: string, itemId: string, bankKey?: string | null) {
       const { lifecycle, ...candidate } = await prepareImport(userId, itemId);
-      const stored = await store.importConnection(candidate);
+      const stored = await store.importConnection({
+        ...candidate,
+        ...(bankKey !== undefined && { bankKey }),
+      });
       checkImportAccess(userId, stored);
+      if (bankKey !== undefined && stored.bankKey !== bankKey) {
+        const updated = await store.updateBankKey(userId, itemId, bankKey);
+        if (updated) {
+          invalidate(itemId);
+          return publicBank(updated);
+        }
+      }
       invalidate(itemId);
       return publicBank(stored);
+    },
+    async setBankKey(userId: string, itemId: string, bankKey: string | null) {
+      authorize(userId);
+      const updated = await store.updateBankKey(userId, itemId, bankKey);
+      if (!updated) throw unavailable();
+      invalidate(itemId);
+      return publicBank(updated);
     },
     async start(userId: string, target?: string): Promise<BankConnectSession> {
       authorize(userId);

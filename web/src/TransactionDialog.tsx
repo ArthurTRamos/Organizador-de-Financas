@@ -6,6 +6,7 @@
 import { useLayoutEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
 import type { MovementType, NewTransaction, Transaction, TransactionCategory } from '../../shared/contracts.js';
+import type { BankConnection } from '../../shared/open-finance.js';
 import { dateInSaoPaulo, MAX_DESCRIPTION } from '../../shared/contracts.js';
 import { isUnauthorized, messageFor, request } from './api.js';
 import { readMoney } from './format.js';
@@ -15,7 +16,9 @@ import { readMoney } from './format.js';
  * @param props Catálogo e estado de carregamento, além dos callbacks do painel.
  * @returns Diálogo acessível com formulário e feedback de envio.
  */
-export function TransactionDialog({ categories, categoryError, onRetryCategories, onClose, onSaved, onSessionEnd }: {
+export function TransactionDialog({ banks, defaultBankItemId, categories, categoryError, onRetryCategories, onClose, onSaved, onSessionEnd }: {
+  banks?: BankConnection[];
+  defaultBankItemId?: string;
   categories?: TransactionCategory[];
   categoryError: string;
   onRetryCategories: () => void;
@@ -57,12 +60,14 @@ export function TransactionDialog({ categories, categoryError, onRetryCategories
       return;
     }
 
+    const rawBank = String(values.get('bankItemId') ?? '').trim();
     const body: NewTransaction = {
       movementType,
       amountCents,
       occurredOn: String(values.get('occurredOn') ?? ''),
       categoryId: String(values.get('categoryId') ?? ''),
       description: String(values.get('description') ?? '').trim(),
+      ...(rawBank && { bankItemId: rawBank }),
     };
     const data = JSON.stringify(body);
     // Um reenvio dos mesmos dados reaproveita a chave mesmo após a perda da resposta.
@@ -143,6 +148,18 @@ export function TransactionDialog({ categories, categoryError, onRetryCategories
           <input name="description" placeholder={movementType === 'income' ? 'Ex. salário de dezembro' : 'Ex. compra no supermercado'}
             maxLength={MAX_DESCRIPTION} />
         </label>
+        {banks && banks.length > 0 && (
+          <label className="field">Banco de origem (opcional)
+            <select name="bankItemId" defaultValue={defaultBankItemId ?? ''} disabled={pending}>
+              <option value="">Sem banco específico</option>
+              {banks.map((bank) => (
+                <option key={bank.itemId} value={bank.itemId}>
+                  {bank.displayName}{bank.sandbox ? ' (Sandbox)' : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
         {error && <p className="feedback error" role="alert">{error}</p>}
         <footer className="dialog-actions">
           <button className="button secondary" type="button" onClick={onClose} disabled={pending}>Cancelar</button>

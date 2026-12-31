@@ -4,6 +4,7 @@ import { dateInSaoPaulo, MAX_DESCRIPTION } from '../../shared/contracts.js';
 import type {
   InvestmentMovement, InvestmentMovementType, InvestmentValuation,
 } from '../../shared/contracts.js';
+import type { BankConnection } from '../../shared/open-finance.js';
 import { ApiError, isUnauthorized, messageFor, request } from './api.js';
 import { formatCivilDate, readMoney } from './format.js';
 
@@ -27,10 +28,12 @@ function dialogTitle(action: InvestmentAction) {
 }
 
 export function InvestmentDialog({
-  action, investmentId, onClose, onSaved, onSessionEnd, valuations, onValuationConflict, onEditValuation,
+  action, investmentId, banks, defaultBankItemId, onClose, onSaved, onSessionEnd, valuations, onValuationConflict, onEditValuation,
 }: {
   action: InvestmentAction;
   investmentId?: string;
+  banks?: BankConnection[];
+  defaultBankItemId?: string;
   onClose: () => void;
   onSaved: () => void;
   onSessionEnd: () => void;
@@ -75,12 +78,15 @@ export function InvestmentDialog({
     setPending(true);
     try {
       switch (action.type) {
-        case 'create':
+        case 'create': {
+          const bankItemId = String(fields.get('bankItemId') ?? '').trim();
           await request('/investments', { body: {
             name: fields.get('name'), institution: fields.get('institution'), kind: fields.get('kind'),
+            ...(bankItemId && { bankItemId }),
             ...(withValuation && { initialValuation: { valuedOn: date, amountCents } }),
           } });
           break;
+        }
         case 'movement': {
           const body = {
             kind: fields.get('kind') ?? action.kind, amountCents, occurredOn: date, description: fields.get('description'),
@@ -142,6 +148,18 @@ export function InvestmentDialog({
               <label className="field">Instituição<input name="institution" maxLength={100} required /></label>
               <label className="field">Tipo<input name="kind" maxLength={100} placeholder="Ex. CDB" required /></label>
             </div>
+            {banks && banks.length > 0 && (
+              <label className="field">Banco de origem (opcional)
+                <select name="bankItemId" defaultValue={defaultBankItemId ?? ''} disabled={pending}>
+                  <option value="">Sem vínculo com conexão bancária</option>
+                  {banks.map((bank) => (
+                    <option key={bank.itemId} value={bank.itemId}>
+                      {bank.displayName}{bank.sandbox ? ' (Sandbox)' : ''}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            )}
             <label className="investment-checkbox">
               <input type="checkbox" checked={withValuation} onChange={(event) => setWithValuation(event.target.checked)} />
               Informar posição inicial

@@ -1,7 +1,9 @@
 import { useEffect, useState } from 'react';
-import { Link, useParams } from 'react-router';
+import { Link, useParams, useSearchParams } from 'react-router';
 import type { InvestmentDetails, InvestmentPortfolio } from '../../shared/contracts.js';
 import { isUnauthorized, messageFor, request } from './api.js';
+import { BankOriginFilter, useBankConnections } from './BankFilter.js';
+import { BankLogo } from './BankLogo.js';
 import { CashFlowTotals } from './CashFlowTotals.js';
 import { formatCivilDate, formatMoney } from './format.js';
 import { InvestmentDialog, movementLabels, type InvestmentAction } from './InvestmentDialog.js';
@@ -44,12 +46,23 @@ function QueryFeedback({ error, loading, onRetry }: { error?: string; loading: b
 }
 
 export function InvestmentsScreen({ onSessionEnd, ...selection }: PeriodSelection & { onSessionEnd: () => void }) {
+  const [params, setParams] = useSearchParams();
+  const bankItemId = params.get('banco') ?? '';
+  const { banks } = useBankConnections(onSessionEnd);
+  const bankById = new Map(banks.map((bank) => [bank.itemId, bank]));
   const query = new URLSearchParams({ period: selection.period, date: selection.date });
+  if (bankItemId) query.set('bankItemId', bankItemId);
   const { data, error, reload } = useInvestmentQuery<InvestmentPortfolio>(`/investments?${query}`, onSessionEnd);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [success, setSuccess] = useState(false);
   const missingValuations = data?.investments.filter((investment) => !investment.latestValuation).length ?? 0;
   const hasValuations = data && data.investments.length > missingValuations;
+  const selectedBank = banks.find((bank) => bank.itemId === bankItemId);
+
+  function selectBank(nextBankId: string) {
+    if (nextBankId) setParams({ banco: nextBankId }, { replace: true });
+    else setParams({}, { replace: true });
+  }
 
   return (
     <main className="dashboard">
@@ -61,13 +74,16 @@ export function InvestmentsScreen({ onSessionEnd, ...selection }: PeriodSelectio
         }}>Nova aplicação</button>
       </header>
       <div className="period-row"><PeriodSelector {...selection} /></div>
+      <BankOriginFilter banks={banks} selectedId={bankItemId} onChange={selectBank} />
       {success && <p className="feedback success" role="status">Aplicação cadastrada.</p>}
       <QueryFeedback error={error} loading={!data} onRetry={reload} />
       {data && (
         <>
           <CashFlowTotals cashFlow={data.cashFlow} />
           <section className="panel portfolio-summary" aria-labelledby="portfolio-value">
-            <h2 id="portfolio-value">Valor informado da carteira manual</h2>
+            <h2 id="portfolio-value">{selectedBank
+              ? `Valor informado da carteira manual · ${selectedBank.displayName}`
+              : 'Valor informado da carteira manual'}</h2>
             {hasValuations ? <strong>{formatMoney(data.reportedValueCents)}</strong> : <p>Sem posições registradas.</p>}
             {missingValuations > 0 && <p className="muted">Aplicações sem posição registrada: {missingValuations}</p>}
           </section>
@@ -75,30 +91,43 @@ export function InvestmentsScreen({ onSessionEnd, ...selection }: PeriodSelectio
             <h2 id="investments-list">Aplicações manuais</h2>
             {data.investments.length ? (
               <ul className="investment-list">
-                {data.investments.map((investment) => (
-                  <li key={investment.id}>
-                    <div>
-                      <Link className="investment-name" to={`/investimentos/${investment.id}`}>{investment.name}</Link>
-                      <p className="muted">{investment.institution} · {investment.kind}</p>
-                    </div>
-                    {investment.latestValuation ? (
-                      <div className="investment-value">
-                        <strong>{formatMoney(investment.latestValuation.amountCents)}</strong>
-                        <time className="muted" dateTime={investment.latestValuation.valuedOn}>
-                          {formatCivilDate(investment.latestValuation.valuedOn)}
-                        </time>
+                {data.investments.map((investment) => {
+                  const linkedBank = investment.bankItemId ? bankById.get(investment.bankItemId) : undefined;
+                  return (
+                    <li key={investment.id}>
+                      <div className="bank-row">
+                        <BankLogo
+                          bankKey={linkedBank?.bankKey}
+                          institution={linkedBank?.displayName ?? investment.institution}
+                          size="sm"
+                        />
+                        <div>
+                          <Link className="investment-name" to={`/investimentos/${investment.id}`}>{investment.name}</Link>
+                          <p className="muted">
+                            {investment.institution} · {investment.kind}
+                            {linkedBank && linkedBank.displayName !== investment.institution && ` · ${linkedBank.displayName}`}
+                          </p>
+                        </div>
                       </div>
-                    ) : <p className="muted">Sem posição registrada</p>}
-                  </li>
-                ))}
+                      {investment.latestValuation ? (
+                        <div className="investment-value">
+                          <strong>{formatMoney(investment.latestValuation.amountCents)}</strong>
+                          <time className="muted" dateTime={investment.latestValuation.valuedOn}>
+                            {formatCivilDate(investment.latestValuation.valuedOn)}
+                          </time>
+                        </div>
+                      ) : <p className="muted">Sem posição registrada</p>}
+                    </li>
+                  );
+                })}
               </ul>
-            ) : <p className="muted">Nenhuma aplicação cadastrada.</p>}
+            ) : <p className="muted">{selectedBank ? 'Nenhuma aplicação manual vinculada a este banco.' : 'Nenhuma aplicação cadastrada.'}</p>}
           </section>
         </>
       )}
-      <ConnectedInvestments onSessionEnd={onSessionEnd} />
+      <ConnectedInvestments onSessionEnd={onSessionEnd} selectedBankId={bankItemId || undefined} />
       {dialogOpen && (
-        <InvestmentDialog action={{ type: 'create' }} onSessionEnd={onSessionEnd}
+        <InvestmentDialog action={{ type: 'create' }} banks={banks} defaultBankItemId={bankItemId || undefined} onSessionEnd={onSessionEnd}
           onClose={() => setDialogOpen(false)} onSaved={() => {
             setDialogOpen(false);
             reload();

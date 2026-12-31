@@ -19,6 +19,9 @@ export type FailureCode =
   | 'invalid_credentials'
   | 'unauthorized'
   | 'invalid_category'
+  | 'category_exists'
+  | 'category_not_found'
+  | 'invalid_bank'
   | 'request_conflict'
   | 'investment_not_found'
   | 'valuation_date_conflict'
@@ -38,9 +41,12 @@ export interface Persistence extends InvestmentPersistence {
   createSession(id: string, userId: string, expiresAt: number, now: number): Promise<void>;
   findSessionUser(id: string, userId: string, now: number): Promise<User | undefined>;
   revokeSession(id: string, userId: string): Promise<void>;
-  listCategories(): Promise<TransactionCategory[]>;
-  findCategory(id: string): Promise<TransactionCategory | undefined>;
+  listCategories(userId: string): Promise<TransactionCategory[]>;
+  findCategory(id: string, userId: string): Promise<TransactionCategory | undefined>;
+  createCategory(userId: string, input: { name: string; kind: MovementType }): Promise<TransactionCategory | undefined>;
+  deleteCategory(userId: string, id: string): Promise<boolean>;
   findDefaultAccountId(userId: string): Promise<string | undefined>;
+  hasBankConnection(userId: string, itemId: string): Promise<boolean>;
   saveTransaction(userId: string, accountId: string, transaction: Transaction, requestId: string | null): Promise<Transaction>;
   listTransactions(userId: string, bounds: DateRange): Promise<Transaction[]>;
 }
@@ -82,6 +88,12 @@ export function createApplication(
   function requireInvestmentRecord<T>(record: T | undefined): T {
     if (record === undefined) throw new ApplicationError('investment_not_found');
     return record;
+  }
+
+  async function requireBank(userId: string, bankItemId?: string | null) {
+    if (bankItemId && !await db.hasBankConnection(userId, bankItemId)) {
+      throw new ApplicationError('invalid_bank');
+    }
   }
 
   /**
@@ -141,13 +153,22 @@ export function createApplication(
       if (session) await db.revokeSession(session.id, session.userId);
     },
     /**
-     * Lista o catálogo fixo de categorias.
+     * Lista as categorias disponíveis para o usuário autenticado.
+     * @param userId Identificador confirmado pela sessão.
      * @param movementType Tipo desejado. Sua ausência inclui ambos os tipos.
      * @returns Categorias com seus respectivos tipos.
      */
-    async listCategories(movementType?: MovementType) {
-      const categories = await db.listCategories();
+    async listCategories(userId: string, movementType?: MovementType) {
+      const categories = await db.listCategories(userId);
       return movementType ? categories.filter((category) => category.kind === movementType) : categories;
+    },
+    async createCategory(userId: string, input: { name: string; kind: MovementType }) {
+      const created = await db.createCategory(userId, input);
+      if (!created) throw new ApplicationError('category_exists');
+      return created;
+    },
+    async deleteCategory(userId: string, id: string) {
+      if (!await db.deleteCategory(userId, id)) throw new ApplicationError('category_not_found');
     },
     /**
      * Registra uma entrada ou despesa na conta padrão do usuário autenticado.
@@ -158,24 +179,27 @@ export function createApplication(
      * @throws {ApplicationError} Se a categoria for inválida, faltar conta padrão ou a chave já estiver associada a outros dados.
      */
     async createTransaction(userId: string, input: NewTransaction, requestId: string | null): Promise<Transaction> {
-      const category = await db.findCategory(input.categoryId);
+      const category = await db.findCategory(input.categoryId, userId);
       if (!category || category.kind !== input.movementType) throw new ApplicationError('invalid_category');
+      const bankItemId = input.bankItemId || null;
+      await requireBank(userId, bankItemId);
       const accountId = await db.findDefaultAccountId(userId);
       if (!accountId) throw new ApplicationError('default_account_missing');
 
-      const transaction = {
+      const transaction: Transaction = {
         id: randomUUID(),
         movementType: input.movementType,
         category: { id: category.id, name: category.name },
         amountCents: input.amountCents,
         occurredOn: input.occurredOn,
         description: input.description || null,
+        bankItemId,
       };
       const saved = await db.saveTransaction(userId, accountId, transaction, requestId);
       if (
         saved.movementType !== transaction.movementType || saved.category.id !== transaction.category.id ||
         saved.amountCents !== transaction.amountCents || saved.occurredOn !== transaction.occurredOn ||
-        saved.description !== transaction.description
+        saved.description !== transaction.description || (saved.bankItemId ?? null) !== (transaction.bankItemId ?? null)
       ) {
         throw new ApplicationError('request_conflict');
       }
@@ -210,18 +234,20 @@ export function createApplication(
      * @returns Totais completos e visualizações restritas ao filtro.
      * @throws {ApplicationError} Se a categoria informada não existir.
      */
-    async periodSummary(userId: string, period: Period, date: string, categoryId?: string): Promise<PeriodSummary> {
-      if (categoryId && !await db.findCategory(categoryId)) throw new ApplicationError('invalid_category');
+    async periodSummary(userId: string, period: Period, date: string, categoryId?: string, bankItemId?: string): Promise<PeriodSummary> {
+      if (categoryId && !await db.findCategory(categoryId, userId)) throw new ApplicationError('invalid_category');
+      await requireBank(userId, bankItemId);
       const bounds = periodBounds(period, date);
-      const { transactions, investmentMovements } = await db.readPeriodActivity(userId, bounds);
+      const { transactions, investmentMovements } = await db.readPeriodActivity(userId, bounds, bankItemId);
       const summary = summarizePeriod(period, bounds, transactions, categoryId);
       return { ...summary, cashFlow: cashFlowFor(cashMovementTotals(transactions), investmentMovements) };
     },
-    async investmentPortfolio(userId: string, period: Period, date: string): Promise<InvestmentPortfolio> {
+    async investmentPortfolio(userId: string, period: Period, date: string, bankItemId?: string): Promise<InvestmentPortfolio> {
+      await requireBank(userId, bankItemId);
       const bounds = periodBounds(period, date);
       const [investments, activity] = await Promise.all([
-        db.listInvestments(userId),
-        db.readPeriodActivity(userId, bounds),
+        db.listInvestments(userId, bankItemId),
+        db.readPeriodActivity(userId, bounds, bankItemId),
       ]);
       const reportedValue = investments.reduce((sum, investment) => sum + BigInt(investment.latestValuation?.amountCents ?? 0), 0n);
       return {
@@ -235,9 +261,11 @@ export function createApplication(
     },
     async createInvestment(userId: string, { initialValuation, ...metadata }: NewInvestment) {
       if (initialValuation) validateInvestmentDate(initialValuation.valuedOn);
+      const bankItemId = metadata.bankItemId || null;
+      await requireBank(userId, bankItemId);
       return db.saveInvestment(
         userId,
-        { ...metadata, id: randomUUID() },
+        { ...metadata, bankItemId, id: randomUUID() },
         initialValuation && { ...initialValuation, id: randomUUID() },
       );
     },

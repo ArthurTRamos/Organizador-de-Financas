@@ -14,7 +14,7 @@ export interface PeriodActivity {
 }
 
 export interface InvestmentPersistence {
-  listInvestments(userId: string): Promise<PortfolioInvestment[]>;
+  listInvestments(userId: string, bankItemId?: string): Promise<PortfolioInvestment[]>;
   findInvestment(userId: string, investmentId: string): Promise<Investment | undefined>;
   getInvestmentHistory(userId: string, investmentId: string): Promise<InvestmentHistory | undefined>;
   saveInvestment(userId: string, investment: Investment, initialValuation?: InvestmentValuation): Promise<PortfolioInvestment>;
@@ -30,7 +30,7 @@ export interface InvestmentPersistence {
     userId: string, investmentId: string, id: string, input: NewInvestmentValuation,
   ): Promise<InvestmentValuation | undefined>;
   deleteInvestmentValuation(userId: string, investmentId: string, id: string): Promise<boolean>;
-  readPeriodActivity(userId: string, bounds: DateRange): Promise<PeriodActivity>;
+  readPeriodActivity(userId: string, bounds: DateRange, bankItemId?: string): Promise<PeriodActivity>;
 }
 
 function sumInvestmentMovements(movements: InvestmentCashMovement[]) {

@@ -24,6 +24,7 @@ export type MovementType = typeof MOVEMENT_TYPES[number];
 
 export interface TransactionCategory extends Category {
   kind: MovementType;
+  custom?: boolean;
 }
 
 export interface NewTransaction {
@@ -32,6 +33,7 @@ export interface NewTransaction {
   occurredOn: string;
   categoryId: string;
   description?: string;
+  bankItemId?: string | null;
 }
 
 export interface Expense {
@@ -45,6 +47,7 @@ export interface Expense {
 export interface Transaction extends Expense {
   movementType: MovementType;
   source?: 'card';
+  bankItemId?: string | null;
 }
 
 export const PERIODS = ['day', 'week', 'month', 'year'] as const;
@@ -91,6 +94,7 @@ export interface NewInvestment {
   name: string;
   institution: string;
   kind: string;
+  bankItemId?: string | null;
   initialValuation?: NewInvestmentValuation;
 }
 
@@ -99,6 +103,7 @@ export interface Investment {
   name: string;
   institution: string;
   kind: string;
+  bankItemId?: string | null;
 }
 
 export interface NewInvestmentMovement {

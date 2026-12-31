@@ -6,6 +6,7 @@ import type {
   ConnectedPositions, ConnectedResult,
 } from '../../shared/open-finance.js';
 import { ApiError, isUnauthorized, messageFor, request } from './api.js';
+import { BankLogo } from './BankLogo.js';
 import { formatCivilDate, formatMoney } from './format.js';
 
 function showMoney(value: ConnectedMoney | null) {
@@ -91,11 +92,16 @@ function CurrencyTotals({ values }: { values: ConnectedMoney[] }) {
 function AccountRow({ account }: { account: ConnectedAccount }) {
   return (
     <li>
-      <div>
-        <strong>{account.name}</strong>
-        {account.sourceInstitution && <p className="muted">{account.sourceInstitution}{account.sandbox && ' · Sandbox'}</p>}
-        <p className="muted">{account.type === 'bank' ? 'Saldo bancário informado' : 'Saldo do cartão informado'}</p>
-        {account.brand && <p className="muted">{account.brand}</p>}
+      <div className="bank-row">
+        {account.sourceInstitution && (
+          <BankLogo bankKey={account.bankKey} institution={account.sourceInstitution} size="sm" />
+        )}
+        <div>
+          <strong>{account.name}</strong>
+          {account.sourceInstitution && <p className="muted">{account.sourceInstitution}{account.sandbox && ' · Sandbox'}</p>}
+          <p className="muted">{account.type === 'bank' ? 'Saldo bancário informado' : 'Saldo do cartão informado'}</p>
+          {account.brand && <p className="muted">{account.brand}</p>}
+        </div>
       </div>
       <div className="investment-value">
         <strong>{showMoney(account.balance)}</strong>
@@ -112,8 +118,8 @@ function AccountRow({ account }: { account: ConnectedAccount }) {
   );
 }
 
-export function ConnectedDashboard({ period, date, categories, onSessionEnd, onConfirmed }: {
-  period: Period; date: string; categories?: TransactionCategory[]; onSessionEnd: () => void; onConfirmed: (expense: Transaction) => void;
+export function ConnectedDashboard({ period, date, selectedBankId, categories, onSessionEnd, onConfirmed }: {
+  period: Period; date: string; selectedBankId?: string; categories?: TransactionCategory[]; onSessionEnd: () => void; onConfirmed: (expense: Transaction) => void;
 }) {
   const positions = useConnectedQuery<ConnectedPositions>(positionPath, positionPath, onSessionEnd);
   const params = new URLSearchParams({ period, date });
@@ -121,15 +127,21 @@ export function ConnectedDashboard({ period, date, categories, onSessionEnd, onC
     onSessionEnd, period, date, Boolean(positions.result || positions.error));
   const [selection, setSelection] = useState<ConnectedCardMovement>();
   const [visible, setVisible] = useState(20);
-  useEffect(() => { setVisible(20); }, [period, date]);
+  useEffect(() => { setVisible(20); }, [period, date, selectedBankId]);
   const snapshot = positions.result?.data;
+  const visibleAccounts = snapshot?.accounts.filter((account) => !selectedBankId || account.connectionId === selectedBankId) ?? [];
+  const visibleInvestments = snapshot?.investments.filter((entry) => !selectedBankId || entry.connectionId === selectedBankId) ?? [];
+  const visibleMovements = movements.result?.data.filter((entry) => !selectedBankId || entry.connectionId === selectedBankId) ?? [];
+  const headingInstitution = selectedBankId
+    ? visibleAccounts[0]?.sourceInstitution ?? visibleInvestments[0]?.sourceInstitution ?? visibleMovements[0]?.sourceInstitution
+    : snapshot?.institution;
 
   if (positions.hidden || (!snapshot && !positions.error)) return null;
   return (
     <section className="connected-section" aria-labelledby="connected-dashboard-title">
       <header className="connected-heading">
         <div><h2 id="connected-dashboard-title">Dados conectados</h2>
-          {snapshot && <p className="muted">{snapshot.institution}</p>}
+          {headingInstitution && <p className="muted">{headingInstitution}</p>}
         </div>
         <button type="button" className="button secondary" disabled={positions.pending || movements.pending} onClick={() => {
           positions.reload(true);
@@ -141,15 +153,17 @@ export function ConnectedDashboard({ period, date, categories, onSessionEnd, onC
         <div className="connected-grid">
           <section className="panel" aria-labelledby="connected-accounts">
             <h3 id="connected-accounts">Contas e cartão</h3>
-            <CurrencyTotals values={totalsByCurrency(snapshot.accounts.filter((account) => account.type === 'bank' && !account.sandbox).map((account) => account.balance))} />
-            {snapshot.accounts.length ? <ul className="investment-list">{snapshot.accounts.map((account) => (
+            <CurrencyTotals values={totalsByCurrency(visibleAccounts.filter((account) => account.type === 'bank' && !account.sandbox).map((account) => account.balance))} />
+            {visibleAccounts.length ? <ul className="investment-list">{visibleAccounts.map((account) => (
               <AccountRow key={account.connectionId + '/' + account.id} account={account} />
-            ))}</ul> : <p className="muted">Nenhuma conta retornada pela conexão.</p>}
+            ))}</ul> : <p className="muted">{selectedBankId ? 'Nenhuma conta retornada por este banco.' : 'Nenhuma conta retornada pela conexão.'}</p>}
           </section>
           <section className="panel" aria-labelledby="connected-investment-total">
             <h3 id="connected-investment-total">Investimentos conectados · saldo líquido</h3>
-            <CurrencyTotals values={totalsByCurrency(snapshot.investments.filter((entry) => !entry.sandbox).map((entry) => entry.netBalance))} />
-            <Link to="/investimentos">Ver aplicações conectadas</Link>
+            <CurrencyTotals values={totalsByCurrency(visibleInvestments.filter((entry) => !entry.sandbox).map((entry) => entry.netBalance))} />
+            <Link to={selectedBankId ? `/investimentos?banco=${encodeURIComponent(selectedBankId)}` : '/investimentos'}>
+              Ver aplicações conectadas
+            </Link>
           </section>
         </div>
       )}
@@ -157,20 +171,25 @@ export function ConnectedDashboard({ period, date, categories, onSessionEnd, onC
         <h3 id="connected-card-movements">Movimentações do cartão</h3>
         <SourceStatus result={movements.result} error={movements.error} />
         {movements.pending && !movements.result && <p role="status">Carregando movimentações…</p>}
-        {movements.result && (movements.result.data.length ? (
+        {movements.result && (visibleMovements.length ? (
           <ul className="investment-list">
-            {movements.result.data.slice(0, visible).map((entry) => (
+            {visibleMovements.slice(0, visible).map((entry) => (
               <li key={entry.connectionId + '/' + entry.id}>
-                <div>
-                  <strong>{entry.description || 'Movimentação do cartão'}</strong>
-                  <p className="muted">
-                    {entry.cardName} · {formatCivilDate(entry.postedOn)}
-                    {entry.sourceInstitution && ' · ' + entry.sourceInstitution}
-                    {entry.sandbox && ' · Sandbox'}
-                    {entry.installment && ' · Parcela ' + entry.installment}
-                  </p>
-                  <p className="muted">{entry.kind === 'payment' ? 'Pagamento de fatura' : entry.kind === 'refund' ? 'Estorno'
-                    : entry.direction === 'credit' ? 'Crédito' : 'Débito'}{entry.status === 'PENDING' && ' · Pendente'}</p>
+                <div className="bank-row">
+                  {entry.sourceInstitution && (
+                    <BankLogo bankKey={entry.bankKey} institution={entry.sourceInstitution} size="sm" />
+                  )}
+                  <div>
+                    <strong>{entry.description || 'Movimentação do cartão'}</strong>
+                    <p className="muted">
+                      {entry.cardName} · {formatCivilDate(entry.postedOn)}
+                      {entry.sourceInstitution && ' · ' + entry.sourceInstitution}
+                      {entry.sandbox && ' · Sandbox'}
+                      {entry.installment && ' · Parcela ' + entry.installment}
+                    </p>
+                    <p className="muted">{entry.kind === 'payment' ? 'Pagamento de fatura' : entry.kind === 'refund' ? 'Estorno'
+                      : entry.direction === 'credit' ? 'Crédito' : 'Débito'}{entry.status === 'PENDING' && ' · Pendente'}</p>
+                  </div>
                 </div>
                 <div className="investment-value">
                   <strong>{entry.direction === 'credit' ? '+' : '−'} {showMoney(entry.amount)}</strong>
@@ -183,8 +202,8 @@ export function ConnectedDashboard({ period, date, categories, onSessionEnd, onC
               </li>
             ))}
           </ul>
-        ) : <p className="muted">Nenhuma movimentação do cartão neste período.</p>)}
-        {movements.result && movements.result.data.length > visible && (
+        ) : <p className="muted">{selectedBankId ? 'Nenhuma movimentação do cartão neste banco e período.' : 'Nenhuma movimentação do cartão neste período.'}</p>)}
+        {visibleMovements.length > visible && (
           <button type="button" className="text-button" onClick={() => setVisible((current) => current + 20)}>Mostrar mais</button>
         )}
       </section>
@@ -200,15 +219,22 @@ export function ConnectedDashboard({ period, date, categories, onSessionEnd, onC
 
 const investmentStatuses: Record<string, string> = { ACTIVE: 'Ativa', PENDING: 'Pendente', TOTAL_WITHDRAWAL: 'Resgatada' };
 
-export function ConnectedInvestments({ onSessionEnd }: { onSessionEnd: () => void }) {
+export function ConnectedInvestments({ onSessionEnd, selectedBankId }: {
+  onSessionEnd: () => void;
+  selectedBankId?: string;
+}) {
   const positions = useConnectedQuery<ConnectedPositions>(positionPath, positionPath, onSessionEnd);
   if (positions.hidden || (!positions.result && !positions.error)) return null;
-  const investments = positions.result?.data.investments;
+  const allInvestments = positions.result?.data.investments;
+  const investments = allInvestments?.filter((entry) => !selectedBankId || entry.connectionId === selectedBankId);
+  const headingInstitution = selectedBankId
+    ? investments?.[0]?.sourceInstitution
+    : positions.result?.data.institution;
   return (
     <section className="panel connected-section" aria-labelledby="connected-investments">
       <header className="connected-heading">
         <div><h2 id="connected-investments">Aplicações conectadas</h2>
-          {positions.result && <p className="muted">{positions.result.data.institution} · Saldo líquido por moeda</p>}
+          {positions.result && <p className="muted">{headingInstitution ? headingInstitution + ' · ' : ''}Saldo líquido por moeda</p>}
         </div>
         <button type="button" className="button secondary" disabled={positions.pending}
           onClick={() => positions.reload(true)}>Atualizar dados conectados</button>
@@ -221,14 +247,23 @@ export function ConnectedInvestments({ onSessionEnd }: { onSessionEnd: () => voi
             <li key={entry.connectionId + '/' + (entry.id || index)}>
               <details>
                 <summary>
-                  <strong>{entry.name}</strong>
+                  <span className="bank-origin-inline">
+                    {(entry.sourceInstitution || entry.institution) && (
+                      <BankLogo bankKey={entry.bankKey} institution={entry.sourceInstitution || entry.institution || ''} size="sm" />
+                    )}
+                    <strong>{entry.name}</strong>
+                  </span>
                   <span>{showMoney(entry.netBalance ?? entry.grossAmount)}
                     {!entry.netBalance && entry.grossAmount && ' · Valor bruto'}
                   </span>
                 </summary>
                 <p className="muted">{[
-                  entry.institution || entry.sourceInstitution, entry.kind,
-                  entry.status && (investmentStatuses[entry.status] ?? entry.status), entry.sandbox && 'Sandbox',
+                  entry.sourceInstitution && entry.institution && entry.sourceInstitution !== entry.institution
+                    ? `${entry.sourceInstitution} (${entry.institution})`
+                    : entry.sourceInstitution || entry.institution,
+                  entry.kind,
+                  entry.status && (investmentStatuses[entry.status] ?? entry.status),
+                  entry.sandbox && 'Sandbox',
                 ].filter(Boolean).join(' · ')}</p>
                 <dl className="connected-fields">
                   {entry.valuedOn && <div><dt>Posição em</dt><dd>{formatCivilDate(entry.valuedOn)}</dd></div>}
@@ -239,7 +274,7 @@ export function ConnectedInvestments({ onSessionEnd }: { onSessionEnd: () => voi
                 </dl>
               </details>
             </li>
-          ))}</ul> : <p className="muted">Nenhuma aplicação retornada pela conexão.</p>}
+          ))}</ul> : <p className="muted">{selectedBankId ? 'Nenhuma aplicação retornada por este banco.' : 'Nenhuma aplicação retornada pela conexão.'}</p>}
         </>
       )}
     </section>

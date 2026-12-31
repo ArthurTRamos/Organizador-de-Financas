@@ -23,31 +23,37 @@ enum InvestmentMovementType {
 }
 
 model User {
-  id           String    @id
-  name         String
-  email        String    @unique
-  passwordHash String    @map("password_hash")
-  accounts     Account[]
-  sessions     Session[]
-  investments  Investment[]
-  bankConnections BankConnection[]
-  bankAttempts BankConnectAttempt[]
+  id               String               @id
+  name             String
+  email            String               @unique
+  passwordHash     String               @map("password_hash")
+  accounts         Account[]
+  sessions         Session[]
+  investments      Investment[]
+  bankConnections  BankConnection[]
+  bankAttempts     BankConnectAttempt[]
+  categories       Category[]
+  hiddenCategories HiddenCategory[]
 
   @@map("users")
 }
 
 model BankConnection {
-  itemId          String   @id @map("item_id")
-  userId          String   @map("user_id")
+  itemId          String        @id @map("item_id")
+  userId          String        @map("user_id")
   institution     String
+  bankKey         String?       @map("bank_key")
   status          String
-  executionStatus String?  @map("execution_status")
-  sandbox         Boolean  @default(false)
-  legacy          Boolean  @default(false)
-  updatedAt       DateTime @map("updated_at")
-  lifecycle       String   @default("active")
-  user            User     @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  executionStatus String?       @map("execution_status")
+  sandbox         Boolean       @default(false)
+  legacy          Boolean       @default(false)
+  updatedAt       DateTime      @map("updated_at")
+  lifecycle       String        @default("active")
+  user            User          @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  transactions    Transaction[]
+  investments     Investment[]
 
+  @@unique([userId, itemId])
   @@index([userId, lifecycle])
   @@map("bank_connections")
 }
@@ -80,32 +86,50 @@ model Account {
 }
 
 model Category {
-  id           String        @id
+  id           String           @id
   name         String
   kind         MovementType
+  userId       String?          @map("user_id")
+  deleted      Boolean          @default(false)
+  user         User?            @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
   transactions Transaction[]
+  hiddenBy     HiddenCategory[]
 
   @@unique([id, kind])
+  @@index([userId, kind])
   @@map("categories")
 }
 
+model HiddenCategory {
+  userId     String   @map("user_id")
+  categoryId String   @map("category_id")
+  user       User     @relation(fields: [userId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+  category   Category @relation(fields: [categoryId], references: [id], onDelete: Cascade, onUpdate: NoAction)
+
+  @@id([userId, categoryId])
+  @@map("hidden_categories")
+}
+
 model Transaction {
-  id           String       @id
-  userId       String       @map("user_id")
-  accountId    String       @map("account_id")
-  categoryId   String       @map("category_id")
-  movementType MovementType @map("movement_type")
-  amountCents  BigInt       @map("amount_cents")
-  occurredOn   String       @map("occurred_on")
-  description  String?
-  requestId    String?      @map("request_id")
-  account      Account      @relation(fields: [userId, accountId], references: [userId, id], onDelete: NoAction, onUpdate: NoAction)
-  category     Category     @relation(fields: [categoryId, movementType], references: [id, kind], onDelete: NoAction, onUpdate: NoAction)
-  cardLinks    CardExpenseLink[]
+  id             String            @id
+  userId         String            @map("user_id")
+  accountId      String            @map("account_id")
+  categoryId     String            @map("category_id")
+  bankItemId     String?           @map("bank_item_id")
+  movementType   MovementType      @map("movement_type")
+  amountCents    BigInt            @map("amount_cents")
+  occurredOn     String            @map("occurred_on")
+  description    String?
+  requestId      String?           @map("request_id")
+  account        Account           @relation(fields: [userId, accountId], references: [userId, id], onDelete: NoAction, onUpdate: NoAction)
+  category       Category          @relation(fields: [categoryId, movementType], references: [id, kind], onDelete: NoAction, onUpdate: NoAction)
+  bankConnection BankConnection?   @relation(fields: [userId, bankItemId], references: [userId, itemId], onDelete: NoAction, onUpdate: NoAction)
+  cardLinks      CardExpenseLink[]
 
   @@unique([userId, id])
   @@unique([userId, requestId])
   @@index([userId, occurredOn(sort: Desc), id(sort: Desc)], map: "transactions_by_owner_and_date")
+  @@index([userId, bankItemId, occurredOn(sort: Desc), id(sort: Desc)], map: "transactions_by_owner_and_bank")
   @@map("transactions")
 }
 
@@ -135,16 +159,19 @@ model Session {
 }
 
 model Investment {
-  id          String @id
-  userId      String @map("user_id")
-  name        String
-  institution String
-  kind        String
-  user        User @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
-  movements   InvestmentMovement[]
-  valuations  InvestmentValuation[]
+  id             String                @id
+  userId         String                @map("user_id")
+  bankItemId     String?               @map("bank_item_id")
+  name           String
+  institution    String
+  kind           String
+  user           User                  @relation(fields: [userId], references: [id], onDelete: NoAction, onUpdate: NoAction)
+  bankConnection BankConnection?       @relation(fields: [userId, bankItemId], references: [userId, itemId], onDelete: NoAction, onUpdate: NoAction)
+  movements      InvestmentMovement[]
+  valuations     InvestmentValuation[]
 
   @@unique([userId, id])
+  @@index([userId, bankItemId])
   @@map("investments")
 }
 

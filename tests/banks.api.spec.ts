@@ -103,7 +103,18 @@ test('persiste bancos do proprietário, recupera Webhook e mantém as outras con
     assert.deepEqual((await (await request.get(api + '/banks', { headers })).json()).connections, []);
     const imports = await Promise.all([post('/banks/import', { itemId: legacyId }), post('/banks/import', { itemId: legacyId })]);
     assert.deepEqual(imports.map((response) => response.status()), [200, 200]);
-    assert.equal((await (await request.get(api + '/banks', { headers })).json()).connections.length, 1);
+    const listedBefore = (await (await request.get(api + '/banks', { headers })).json()).connections;
+    assert.equal(listedBefore.length, 1);
+    assert.equal(listedBefore[0].bankKey, null);
+    assert.equal(listedBefore[0].displayName, 'MeuPluggy');
+
+    const assign = await request.patch(api + '/banks/' + legacyId, { headers, data: { bankKey: 'nubank' } });
+    assert.equal(assign.status(), 200);
+    const assigned = await assign.json();
+    assert.equal(assigned.bankKey, 'nubank');
+    assert.equal(assigned.displayName, 'Nubank');
+    assert.equal((await request.patch(api + '/banks/' + legacyId, { headers: other, data: { bankKey: 'itau' } })).status(), 404);
+    assert.equal((await request.patch(api + '/banks/' + legacyId, { headers, data: { bankKey: 'invalido' } })).status(), 400);
 
     const start = await post('/banks/connect', {});
     assert.equal(start.status(), 200);
@@ -135,6 +146,45 @@ test('persiste bancos do proprietário, recupera Webhook e mantém as outras con
     assert.equal(resumed.connection.sandbox, true);
     const positions = await (await request.get(api + '/open-finance/positions', { headers })).json();
     assert.deepEqual(positions.data.investments.map(({ sandbox }: { sandbox: boolean }) => sandbox).sort(), [false, false, true]);
+    assert.equal(positions.data.accounts.find((a: { connectionId: string }) => a.connectionId === legacyId).bankKey, 'nubank');
+    assert.equal(positions.data.accounts.find((a: { connectionId: string }) => a.connectionId === legacyId).sourceInstitution, 'Nubank');
+
+    const today = now.toISOString().slice(0, 10);
+    const txNubank = await post('/transactions', {
+      movementType: 'expense', amountCents: 2500, occurredOn: today, categoryId: 'alimentacao',
+      description: 'Café Nubank', bankItemId: legacyId,
+    });
+    assert.equal(txNubank.status(), 201);
+    const txOtherBank = await post('/transactions', {
+      movementType: 'expense', amountCents: 5000, occurredOn: today, categoryId: 'alimentacao',
+      description: 'Mercado outro', bankItemId: itemId,
+    });
+    assert.equal(txOtherBank.status(), 201);
+    assert.equal((await post('/transactions', {
+      movementType: 'expense', amountCents: 100, occurredOn: today, categoryId: 'alimentacao', bankItemId: otherItemId,
+    })).status(), 422);
+    const dashAll = await (await request.get(api + `/dashboard?period=month&date=${today}`, { headers })).json();
+    assert.equal(dashAll.totals.expenseCents, '7500');
+    const dashNubank = await (await request.get(api + `/dashboard?period=month&date=${today}&bankItemId=${legacyId}`, { headers })).json();
+    assert.equal(dashNubank.totals.expenseCents, '2500');
+    assert.equal(dashNubank.transactions.length, 1);
+
+    const invNubank = await post('/investments', {
+      name: 'Caixinha', institution: 'Nubank', kind: 'CDB', bankItemId: legacyId,
+      initialValuation: { valuedOn: today, amountCents: 10000 },
+    });
+    assert.equal(invNubank.status(), 201);
+    const invOther = await post('/investments', {
+      name: 'Tesouro', institution: 'Banco real', kind: 'Tesouro Direto', bankItemId: itemId,
+      initialValuation: { valuedOn: today, amountCents: 20000 },
+    });
+    assert.equal(invOther.status(), 201);
+    const portfolioAll = await (await request.get(api + `/investments?period=month&date=${today}`, { headers })).json();
+    assert.equal(portfolioAll.reportedValueCents, '30000');
+    const portfolioNubank = await (await request.get(api + `/investments?period=month&date=${today}&bankItemId=${legacyId}`, { headers })).json();
+    assert.equal(portfolioNubank.reportedValueCents, '10000');
+    assert.equal(portfolioNubank.investments.length, 1);
+
     const revived = configuredBanks({ ...env, PLUGGY_INCLUDE_SANDBOX: 'true' }, 'https://frontend.example.test', db);
     assert.deepEqual(new Set((await revived?.banks.active(owner.id))?.map((row) => row.itemId)), new Set([legacyId, itemId, sandboxId]));
 

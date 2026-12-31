@@ -9,6 +9,7 @@ export interface ConnectedAccount {
   id: string;
   connectionId?: string;
   sourceInstitution?: string;
+  bankKey?: string | null;
   sandbox?: boolean;
   name: string;
   type: 'bank' | 'card';
@@ -24,6 +25,7 @@ export interface ConnectedInvestment {
   id: string;
   connectionId?: string;
   sourceInstitution?: string;
+  bankKey?: string | null;
   sandbox?: boolean;
   name: string;
   institution: string | null;
@@ -51,6 +53,7 @@ export interface ConnectedCardMovement {
   cardName: string;
   connectionId?: string;
   sourceInstitution?: string;
+  bankKey?: string | null;
   sandbox?: boolean;
   description: string;
   postedOn: string;
@@ -79,6 +82,8 @@ export interface CardPurchaseReview {
 export interface BankConnection {
   itemId: string;
   institution: string;
+  bankKey: string | null;
+  displayName: string;
   status: string;
   executionStatus: string | null;
   sandbox: boolean;

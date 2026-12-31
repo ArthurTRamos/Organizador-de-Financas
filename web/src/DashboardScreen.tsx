@@ -5,8 +5,12 @@
 
 import { useEffect, useRef, useState } from 'react';
 import type { PeriodSummary, Transaction, TransactionCategory } from '../../shared/contracts.js';
+import type { BankConnection } from '../../shared/open-finance.js';
 import { isUnauthorized, messageFor, request } from './api.js';
+import { BankOriginFilter, useBankConnections } from './BankFilter.js';
+import { BankLogo } from './BankLogo.js';
 import { CashFlowTotals } from './CashFlowTotals.js';
+import { CategoryDialog } from './CategoryDialog.js';
 import { DashboardCharts } from './DashboardCharts.js';
 import { ConnectedDashboard } from './OpenFinanceSections.js';
 import { PeriodSelector, type PeriodSelection } from './PeriodSelector.js';
@@ -23,21 +27,35 @@ const categoryGroups = [
  * @param props Lançamentos já filtrados e ordenados pela API.
  * @returns Lista com categoria, data e valor de cada lançamento.
  */
-function TransactionList({ transactions }: { transactions: Transaction[] }) {
+function TransactionList({ transactions, banks }: { transactions: Transaction[]; banks: BankConnection[] }) {
+  const bankById = new Map(banks.map((bank) => [bank.itemId, bank]));
   return (
     <section className="panel" aria-labelledby="transaction-list-title">
       <h2 id="transaction-list-title">Lançamentos do período</h2>
       <ul className="transaction-list">
-        {transactions.map((entry) => (
-          <li key={entry.id}>
-            <strong className="transaction-name">{entry.description || entry.category.name}</strong>
-            <span className="transaction-category muted">{entry.category.name}{entry.source === 'card' && ' · Cartão'}</span>
-            <time className="transaction-date muted" dateTime={entry.occurredOn}>{formatDay(entry.occurredOn)}</time>
-            <span className={`transaction-value ${entry.movementType}`}>
-              {entry.movementType === 'income' ? '+' : '−'} {formatMoney(entry.amountCents)}
-            </span>
-          </li>
-        ))}
+        {transactions.map((entry) => {
+          const originBank = entry.bankItemId ? bankById.get(entry.bankItemId) : undefined;
+          return (
+            <li key={entry.id}>
+              <strong className="transaction-name">{entry.description || entry.category.name}</strong>
+              <span className="transaction-category muted">
+                {entry.category.name}
+                {entry.source === 'card' && ' · Cartão'}
+                {originBank && (
+                  <span className="bank-origin-inline transaction-bank">
+                    {' · '}
+                    <BankLogo bankKey={originBank.bankKey} institution={originBank.displayName} size="sm" />
+                    {originBank.displayName}
+                  </span>
+                )}
+              </span>
+              <time className="transaction-date muted" dateTime={entry.occurredOn}>{formatDay(entry.occurredOn)}</time>
+              <span className={`transaction-value ${entry.movementType}`}>
+                {entry.movementType === 'income' ? '+' : '−'} {formatMoney(entry.amountCents)}
+              </span>
+            </li>
+          );
+        })}
       </ul>
     </section>
   );
@@ -50,6 +68,8 @@ function TransactionList({ transactions }: { transactions: Transaction[] }) {
  */
 export function DashboardScreen({ period, date, onPeriodChange, onDateChange, onSessionEnd }:
   PeriodSelection & { onSessionEnd: () => void }) {
+  const { banks } = useBankConnections(onSessionEnd);
+  const [bankItemId, setBankItemId] = useState('');
   const [categoryId, setCategoryId] = useState('');
   const [categories, setCategories] = useState<TransactionCategory[]>();
   const [categoryError, setCategoryError] = useState('');
@@ -59,7 +79,9 @@ export function DashboardScreen({ period, date, onPeriodChange, onDateChange, on
   const [success, setSuccess] = useState('');
   const [refresh, setRefresh] = useState(0);
   const [dialogOpen, setDialogOpen] = useState(false);
+  const [categoriesOpen, setCategoriesOpen] = useState(false);
   const launchButton = useRef<HTMLButtonElement>(null);
+  const selectedBank = banks.find((bank) => bank.itemId === bankItemId);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -80,6 +102,7 @@ export function DashboardScreen({ period, date, onPeriodChange, onDateChange, on
     const controller = new AbortController();
     const query = new URLSearchParams({ period, date });
     if (categoryId) query.set('categoryId', categoryId);
+    if (bankItemId) query.set('bankItemId', bankItemId);
     request<PeriodSummary>(`/dashboard?${query}`, { signal: controller.signal })
       .then((data) => {
         if (!controller.signal.aborted) setDashboard(data);
@@ -90,7 +113,7 @@ export function DashboardScreen({ period, date, onPeriodChange, onDateChange, on
         else setError(messageFor(failure));
       });
     return () => controller.abort();
-  }, [period, date, categoryId, refresh, onSessionEnd]);
+  }, [period, date, categoryId, bankItemId, refresh, onSessionEnd]);
 
   /** Retira os dados do recorte anterior durante a próxima consulta. */
   function clearSummary() {
@@ -119,6 +142,7 @@ export function DashboardScreen({ period, date, onPeriodChange, onDateChange, on
     clearSummary();
     onDateChange(entry.occurredOn);
     if (categoryId && categoryId !== entry.category.id) setCategoryId('');
+    if (bankItemId && bankItemId !== (entry.bankItemId ?? '')) setBankItemId('');
     setRefresh((value) => value + 1);
     setSuccess(entry.movementType === 'income' ? 'Entrada registrada.' : 'Despesa registrada.');
     closeDialog();
@@ -146,22 +170,37 @@ export function DashboardScreen({ period, date, onPeriodChange, onDateChange, on
             clearSummary();
             onDateChange(nextDate);
           }} />
-          <label className="field category-filter">Filtrar por categoria
-            <select value={categoryId} disabled={!categories} onChange={(event) => {
-              clearSummary();
-              setCategoryId(event.target.value);
-            }}>
-              <option value="">Todas as categorias</option>
-              {categoryGroups.map(({ kind, label }) => (
-                <optgroup key={kind} label={label}>
-                  {categories?.filter((category) => category.kind === kind).map((category) => (
-                    <option key={category.id} value={category.id}>{category.name}</option>
-                  ))}
-                </optgroup>
-              ))}
-            </select>
-          </label>
+          <div className="category-controls">
+            <label className="field category-filter">Filtrar por categoria
+              <select value={categoryId} disabled={!categories} onChange={(event) => {
+                clearSummary();
+                setCategoryId(event.target.value);
+              }}>
+                <option value="">Todas as categorias</option>
+                {categoryGroups.map(({ kind, label }) => (
+                  <optgroup key={kind} label={label}>
+                    {categories?.filter((category) => category.kind === kind).map((category) => (
+                      <option key={category.id} value={category.id}>{category.name}</option>
+                    ))}
+                  </optgroup>
+                ))}
+              </select>
+            </label>
+            <button
+              type="button"
+              className="text-button manage-categories-button"
+              disabled={!categories}
+              onClick={() => setCategoriesOpen(true)}
+            >
+              Gerenciar categorias
+            </button>
+          </div>
         </div>
+        <BankOriginFilter banks={banks} selectedId={bankItemId} onChange={(nextBankId) => {
+          if (nextBankId === bankItemId) return;
+          clearSummary();
+          setBankItemId(nextBankId);
+        }} />
         {categoryError && !dialogOpen && (
           <div className="feedback error" role="alert">
             <p>Não foi possível carregar as categorias.</p>
@@ -198,16 +237,18 @@ export function DashboardScreen({ period, date, onPeriodChange, onDateChange, on
             {dashboard.transactions.length > 0 ? (
               <>
                 <DashboardCharts dashboard={dashboard} />
-                <TransactionList transactions={dashboard.transactions} />
+                <TransactionList transactions={dashboard.transactions} banks={banks} />
               </>
             ) : (
               <section className="panel">
-                <h2>{categoryId ? 'Nenhum lançamento nesta categoria e período' : 'Nenhum lançamento neste período'}</h2>
+                <h2>{selectedBank
+                  ? `Nenhum lançamento de ${selectedBank.displayName} neste período`
+                  : categoryId ? 'Nenhum lançamento nesta categoria e período' : 'Nenhum lançamento neste período'}</h2>
               </section>
             )}
           </div>
         )}
-        <ConnectedDashboard period={period} date={date} categories={categories} onSessionEnd={onSessionEnd} onConfirmed={(expense) => {
+        <ConnectedDashboard period={period} date={date} selectedBankId={bankItemId || undefined} categories={categories} onSessionEnd={onSessionEnd} onConfirmed={(expense) => {
           clearSummary();
           onDateChange(expense.occurredOn);
           setCategoryId('');
@@ -216,8 +257,22 @@ export function DashboardScreen({ period, date, onPeriodChange, onDateChange, on
         }} />
       </main>
       {dialogOpen && (
-        <TransactionDialog categories={categories} categoryError={categoryError} onRetryCategories={retryCategories}
+        <TransactionDialog banks={banks} defaultBankItemId={bankItemId || undefined} categories={categories} categoryError={categoryError} onRetryCategories={retryCategories}
           onClose={closeDialog} onSaved={transactionSaved} onSessionEnd={onSessionEnd} />
+      )}
+      {categoriesOpen && categories && (
+        <CategoryDialog
+          categories={categories}
+          onClose={() => setCategoriesOpen(false)}
+          onChanged={(deletedId) => {
+            if (deletedId && deletedId === categoryId) {
+              clearSummary();
+              setCategoryId('');
+            }
+            setCatalogRetry((value) => value + 1);
+          }}
+          onSessionEnd={onSessionEnd}
+        />
       )}
     </>
   );

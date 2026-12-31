@@ -15,8 +15,8 @@ import { migrateDatabase } from './migrate.js';
 import type { CardExpenseStore, CardSource } from './card-expenses.js';
 import { createBankStore, type BankStore } from './bank-store.js';
 
-const transactionRelations = { category: true, cardLinks: { take: 1, select: { cardId: true } } } as const;
-type TransactionWithCategory = Prisma.TransactionGetPayload<{ include: { category: true } }> & { cardLinks?: Array<{ cardId: string }> };
+const transactionRelations = { category: true, cardLinks: { take: 1, select: { cardId: true, itemId: true } } } as const;
+type TransactionWithCategory = Prisma.TransactionGetPayload<{ include: { category: true } }> & { cardLinks?: Array<{ cardId: string; itemId: string }> };
 const publicUser = { id: true, name: true, email: true } as const;
 
 /**
@@ -25,6 +25,7 @@ const publicUser = { id: true, name: true, email: true } as const;
  * @returns Lançamento com centavos numéricos, dentro do limite garantido pelo banco.
  */
 function toTransaction(row: TransactionWithCategory): Transaction {
+  const bankItemId = row.bankItemId ?? row.cardLinks?.[0]?.itemId ?? null;
   return {
     id: row.id,
     movementType: row.movementType,
@@ -33,6 +34,7 @@ function toTransaction(row: TransactionWithCategory): Transaction {
     description: row.description,
     category: { id: row.category.id, name: row.category.name },
     ...(row.cardLinks?.length && { source: 'card' as const }),
+    ...(bankItemId && { bankItemId }),
   };
 }
 
@@ -49,8 +51,8 @@ function isPrismaError(error: unknown, code: string) {
   return error instanceof Prisma.PrismaClientKnownRequestError && error.code === code;
 }
 
-function toInvestment({ id, name, institution, kind }: Investment): Investment {
-  return { id, name, institution, kind };
+function toInvestment({ id, name, institution, kind, bankItemId }: Investment): Investment {
+  return { id, name, institution, kind, ...(bankItemId && { bankItemId }) };
 }
 
 function toValuation({ id, valuedOn, amountCents }: Omit<InvestmentValuation, 'amountCents'> & { amountCents: bigint }): InvestmentValuation {
@@ -87,8 +89,12 @@ export async function openSqlite(path: string): Promise<Persistence & CardExpens
     throw error;
   }
 
-  const periodTransactions = (userId: string, startDate: string, endDate: string) => client.transaction.findMany({
-    where: { userId, occurredOn: { gte: startDate, lte: endDate } },
+  const periodTransactions = (userId: string, startDate: string, endDate: string, bankItemId?: string) => client.transaction.findMany({
+    where: {
+      userId,
+      occurredOn: { gte: startDate, lte: endDate },
+      ...(bankItemId && { OR: [{ bankItemId }, { cardLinks: { some: { itemId: bankItemId } } }] }),
+    },
     orderBy: [{ occurredOn: 'desc' }, { id: 'desc' }],
     include: transactionRelations,
   });
@@ -144,20 +150,98 @@ export async function openSqlite(path: string): Promise<Persistence & CardExpens
     async revokeSession(id, userId) {
       await client.session.deleteMany({ where: { id, userId } });
     },
-    async listCategories() {
-      const categories = await client.category.findMany();
-      return categories.sort((a, b) => {
-        const byOthers = Number(a.name === 'Outros') - Number(b.name === 'Outros');
-        if (byOthers) return byOthers;
-        return a.name.localeCompare(b.name, 'pt-BR');
+    async listCategories(userId) {
+      const categories = await client.category.findMany({
+        where: {
+          deleted: false,
+          OR: [
+            { userId: null, hiddenBy: { none: { userId } } },
+            { userId },
+          ],
+        },
+        select: { id: true, name: true, kind: true, userId: true },
+      });
+      return categories
+        .sort((a, b) => {
+          const byOthers = Number(a.name === 'Outros') - Number(b.name === 'Outros');
+          if (byOthers) return byOthers;
+          return a.name.localeCompare(b.name, 'pt-BR');
+        })
+        .map(({ id, name, kind, userId: owner }) => ({ id, name, kind, ...(owner !== null && { custom: true }) }));
+    },
+    async findCategory(id, userId) {
+      const category = await client.category.findFirst({
+        where: {
+          id,
+          deleted: false,
+          OR: [
+            { userId: null, hiddenBy: { none: { userId } } },
+            { userId },
+          ],
+        },
+        select: { id: true, name: true, kind: true, userId: true },
+      });
+      if (!category) return undefined;
+      return { id: category.id, name: category.name, kind: category.kind, ...(category.userId !== null && { custom: true }) };
+    },
+    async createCategory(userId, { name, kind }) {
+      const normalize = (text: string) => text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').trim().toLocaleLowerCase('pt-BR');
+      const target = normalize(name);
+      return client.$transaction(async (db) => {
+        const existing = await db.category.findMany({
+          where: { kind, OR: [{ userId: null }, { userId }] },
+          include: { hiddenBy: { where: { userId }, select: { categoryId: true } } },
+        });
+        const match = existing.find((row) => normalize(row.name) === target);
+        if (match) {
+          if (match.userId === null) {
+            if (!match.hiddenBy.length) return undefined;
+            await db.hiddenCategory.delete({ where: { userId_categoryId: { userId, categoryId: match.id } } });
+            return { id: match.id, name: match.name, kind: match.kind };
+          }
+          if (!match.deleted) return undefined;
+          const restored = await db.category.update({
+            where: { id: match.id },
+            data: { deleted: false, name },
+            select: { id: true, name: true, kind: true },
+          });
+          return { ...restored, custom: true };
+        }
+        const created = await db.category.create({
+          data: { id: randomUUID(), userId, name, kind, deleted: false },
+          select: { id: true, name: true, kind: true },
+        });
+        return { ...created, custom: true };
       });
     },
-    async findCategory(id) {
-      return (await client.category.findUnique({ where: { id } })) ?? undefined;
+    async deleteCategory(userId, id) {
+      return client.$transaction(async (db) => {
+        const category = await db.category.findUnique({ where: { id } });
+        if (!category || category.deleted) return false;
+        if (category.userId === null) {
+          const alreadyHidden = await db.hiddenCategory.findUnique({
+            where: { userId_categoryId: { userId, categoryId: id } },
+          });
+          if (alreadyHidden) return false;
+          await db.hiddenCategory.create({ data: { userId, categoryId: id } });
+          return true;
+        }
+        if (category.userId !== userId) return false;
+        const used = await db.transaction.findFirst({ where: { categoryId: id }, select: { id: true } });
+        if (used) {
+          await db.category.update({ where: { id }, data: { deleted: true } });
+        } else {
+          await db.category.delete({ where: { id } });
+        }
+        return true;
+      });
     },
     async findDefaultAccountId(userId) {
       const account = await client.account.findFirst({ where: { userId, isDefault: 1 }, select: { id: true } });
       return account?.id;
+    },
+    async hasBankConnection(userId, itemId) {
+      return Boolean(await client.bankConnection.findFirst({ where: { userId, itemId }, select: { itemId: true } }));
     },
     async saveTransaction(userId, accountId, transaction, requestId) {
       try {
@@ -167,6 +251,7 @@ export async function openSqlite(path: string): Promise<Persistence & CardExpens
             userId,
             accountId,
             categoryId: transaction.category.id,
+            bankItemId: transaction.bankItemId ?? null,
             movementType: transaction.movementType,
             amountCents: BigInt(transaction.amountCents),
             occurredOn: transaction.occurredOn,
@@ -190,11 +275,14 @@ export async function openSqlite(path: string): Promise<Persistence & CardExpens
     async listTransactions(userId, { startDate, endDate }) {
       return (await periodTransactions(userId, startDate, endDate)).map(toTransaction);
     },
-    async readPeriodActivity(userId, { startDate, endDate }) {
+    async readPeriodActivity(userId, { startDate, endDate }, bankItemId) {
       const [transactions, movements] = await client.$transaction([
-        periodTransactions(userId, startDate, endDate),
+        periodTransactions(userId, startDate, endDate, bankItemId),
         client.investmentMovement.findMany({
-          where: { userId, deleted: false, occurredOn: { gte: startDate, lte: endDate } },
+          where: {
+            userId, deleted: false, occurredOn: { gte: startDate, lte: endDate },
+            ...(bankItemId && { investment: { bankItemId } }),
+          },
           select: { kind: true, amountCents: true },
         }),
       ]);
@@ -243,13 +331,21 @@ export async function openSqlite(path: string): Promise<Persistence & CardExpens
             });
             if (!expense) return undefined;
           } else {
-            const category = await db.category.findUnique({ where: { id_kind: { id: choice.categoryId, kind: 'expense' } } });
+            const category = await db.category.findFirst({
+              where: {
+                id: choice.categoryId,
+                kind: 'expense',
+                deleted: false,
+                OR: [{ userId: null, hiddenBy: { none: { userId } } }, { userId }],
+              },
+            });
             if (!category) return undefined;
             const account = await db.account.findFirst({ where: { userId, isDefault: 1 }, select: { id: true } });
             if (!account) throw new ApplicationError('default_account_missing');
             expense = await db.transaction.create({
               data: {
                 id: randomUUID(), userId, accountId: account.id, categoryId: category.id,
+                bankItemId: itemId,
                 movementType: 'expense', amountCents: amount, occurredOn, description: description || null,
               },
               include: transactionRelations,
@@ -269,9 +365,9 @@ export async function openSqlite(path: string): Promise<Persistence & CardExpens
       const investment = await client.investment.findUnique({ where: { userId_id: { userId, id } } });
       return investment ? toInvestment(investment) : undefined;
     },
-    async listInvestments(userId) {
+    async listInvestments(userId, bankItemId) {
       const investments = await client.investment.findMany({
-        where: { userId },
+        where: { userId, ...(bankItemId && { bankItemId }) },
         orderBy: [{ name: 'asc' }, { id: 'asc' }],
         include: { valuations: latestValuation },
       });
